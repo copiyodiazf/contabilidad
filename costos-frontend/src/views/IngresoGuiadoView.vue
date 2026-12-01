@@ -73,6 +73,7 @@
                 <option value="certificado_existente">Un certificado ya cargado</option>
                 <option value="certificado_nuevo">Un certificado nuevo</option>
                 <option value="anticipo">El anticipo</option>
+                <option value="fondo_reparo">Un fondo de reparo (devolución)</option>
               </select>
             </div>
             <div v-if="c.obra_id && c.tipo === 'certificado_existente'" class="form-group ig-ancho">
@@ -94,6 +95,7 @@
             Queda como <strong>cobro sin obra asignada</strong>: entra a la caja hoy y se imputa a la obra cuando se sepa, desde Ingresos.
           </p>
           <p v-else-if="avisoMonto" class="ig-nota ig-alerta">{{ avisoMonto }}</p>
+          <p v-else-if="c.tipo === 'fondo_reparo'" class="ig-nota">La devolución del fondo de reparo queda cobrada en la fecha en que se acreditó el cheque, sin certificado (se le puede elegir después, desde la obra).</p>
           <p v-else class="ig-nota">El certificado queda cobrado en la fecha en que se acreditó el cheque.</p>
         </template>
 
@@ -406,6 +408,7 @@ export default {
         const r = (await api.post(`/cobros-sin-imputar/${cobro.id}/imputar`, { imputaciones: [parte] })).data;
         this.listo = {
           texto: c.tipo === "anticipo" ? `Anticipo de ${obra?.nombre} cobrado el ${formatFecha(this.d.fecha)}.`
+            : c.tipo === "fondo_reparo" ? `Fondo de reparo de ${obra?.nombre} cobrado el ${formatFecha(this.d.fecha)}.`
             : `Certificado de ${obra?.nombre} cobrado el ${formatFecha(this.d.fecha)}.`,
           detalle: r.saldo > 0.005 ? `Quedan $${this.fmt(r.saldo)} del cheque sin imputar: se imputan desde Ingresos.` : null,
           ir: { name: "IngresosObra", params: { obraId: c.obra_id } }, boton: "Ver los ingresos de la obra",

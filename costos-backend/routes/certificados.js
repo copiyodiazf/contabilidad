@@ -28,6 +28,8 @@ const esDevolucion = (tipo) => tipo === "devolucion_fondo_reparo";
 const MSJ_TIPO = "Tipo inválido: es un certificado o un fondo de reparo.";
 const MSJ_ORIGEN = "El certificado elegido no es de esta obra: elegí uno de esta obra, o dejalo sin certificado.";
 const MSJ_FECHA_FR = "Poné el día en que se cobró el fondo de reparo.";
+const MSJ_FECHA_CERT = "Falta una fecha: la de presentación o, si ya se cobró y no sabés cuándo se presentó, la de cobro.";
+const msjSinFecha = (tipo) => (esDevolucion(tipo) ? MSJ_FECHA_FR : MSJ_FECHA_CERT);
 const repetidoMsj = (tipo, numero) => (esDevolucion(tipo)
   ? `Ya está cargado el fondo de reparo del certificado N° ${numero} en esta obra.`
   : `Ya hay un certificado N° ${numero} cargado en esta obra.`);
@@ -111,8 +113,11 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
     // queda sin certificado.
     const sinOrigen = dev && sinValor(req.body.certificado_origen_id);
     const origen = dev && !sinOrigen && obra_id ? await certificadoDeOrigen(obra_id, req.body.certificado_origen_id) : null;
-    // Sin fecha de presentación, el fondo de reparo se presenta el día que se cobra.
-    if (dev && sinValor(fecha_presentacion) && !sinValor(fecha_cobro)) {
+    // Sin fecha de presentación, se toma el día que se cobró. Primero fue solo
+    // el fondo de reparo (24/11/2026); la contadora de Falube tampoco tiene la
+    // del certificado cuando lo carga ya cobrado (01/12/2026). Sin cobrar, la
+    // presentación sigue haciendo falta: es la fecha del ingreso.
+    if (sinValor(fecha_presentacion) && esFecha(fecha_cobro)) {
       fecha_presentacion = fecha_cobro;
       estado = estado || "cobrado";
     }
@@ -126,8 +131,8 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
       [!dev || sinOrigen || !!origen, MSJ_ORIGEN],
       [dev || esTexto(String(numero ?? "")), "Falta el número de certificado"],
       [esMonto(monto), "El monto debe ser un número mayor a 0"],
-      [!dev || !sinValor(fecha_presentacion), MSJ_FECHA_FR],
-      [(dev && sinValor(fecha_presentacion)) || esFecha(fecha_presentacion), "Fecha de presentación inválida"],
+      [!sinValor(fecha_presentacion), msjSinFecha(tipo)],
+      [sinValor(fecha_presentacion) || esFecha(fecha_presentacion), "Fecha de presentación inválida"],
       [!esFecha(fecha_presentacion) || esFechaNoFutura(fecha_presentacion), FECHA_FUTURA],
       [estado === undefined || enLista(estado, ESTADOS), "Estado inválido"],
       [!fecha_cobro || esFecha(fecha_cobro), "Fecha de cobro inválida"],
@@ -231,15 +236,16 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
         datos.certificado_origen_id = origen.id;
         datos.numero = String(origen.numero).trim();
       }
-      // Sin fecha de presentación, se presenta el día que se cobra.
-      if (datos.fecha_presentacion !== undefined && sinValor(datos.fecha_presentacion)) {
-        const cobro = datos.fecha_cobro !== undefined ? datos.fecha_cobro : cert.fecha_cobro;
-        if (sinValor(cobro)) return res.status(400).json({ message: MSJ_FECHA_FR });
-        datos.fecha_presentacion = String(cobro).slice(0, 10);
-      }
     } else {
       delete datos.certificado_origen_id;
       if (datos.tipo !== undefined) datos.certificado_origen_id = null;
+    }
+    // Sin fecha de presentación, se toma el día que se cobró (fondo de reparo o
+    // certificado). Sin cobro no hay de dónde sacarla.
+    if (datos.fecha_presentacion !== undefined && sinValor(datos.fecha_presentacion)) {
+      const cobro = datos.fecha_cobro !== undefined ? datos.fecha_cobro : (cert.estado === "cobrado" ? cert.fecha_cobro : null);
+      if (sinValor(cobro)) return res.status(400).json({ message: msjSinFecha(tipoFinal) });
+      datos.fecha_presentacion = String(cobro).slice(0, 10);
     }
     const estadoFinal = datos.estado ?? cert.estado;
     const cobroFinal = datos.fecha_cobro ?? cert.fecha_cobro;

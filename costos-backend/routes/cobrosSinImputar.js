@@ -6,7 +6,10 @@
 // como "sin obra asignada", y cuando tiene el dato lo imputa:
 //   - a un certificado ya cargado (presentado): queda cobrado ese día;
 //   - a un certificado nuevo de una obra;
-//   - a un anticipo de una obra.
+//   - a un anticipo de una obra;
+//   - a un fondo de reparo que devolvió el comitente (pedido de la contadora
+//     de Falube, 01/12/2026: le devolvían fondos de reparo sin saber de qué
+//     obra eran y no tenía dónde cargarlos).
 // Un cobro se puede repartir en varias imputaciones (el Gobierno suele pagar
 // certificados de varias obras en una transferencia). Lo que no se imputó
 // sigue sin asignar; deshacer una imputación lo devuelve.
@@ -15,7 +18,7 @@
 //   POST   /api/cobros-sin-imputar                 { fecha, importe, pagador, referencia, observaciones }
 //   PUT    /api/cobros-sin-imputar/:id
 //   DELETE /api/cobros-sin-imputar/:id
-//   POST   /api/cobros-sin-imputar/:id/imputar     { imputaciones: [{ tipo, obra_id, certificado_id, numero, monto, fecha_presentacion, observaciones }] }
+//   POST   /api/cobros-sin-imputar/:id/imputar     { imputaciones: [{ tipo, obra_id, certificado_id, numero, monto, fecha_presentacion, certificado_origen_id, observaciones }] }
 //   POST   /api/cobros-sin-imputar/:id/desimputar  { tipo: "certificado"|"anticipo", id }
 
 import express from "express";
@@ -36,7 +39,8 @@ const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 const dia = (f) => (f ? String(f).slice(0, 10) : null);
 const texto = (v, max) => (String(v ?? "").trim().slice(0, max) || null);
 const FECHA_FUTURA = "La fecha del cobro no puede ser posterior a hoy: se carga cuando la plata ya entró.";
-const TIPOS = ["certificado_existente", "certificado_nuevo", "anticipo"];
+const TIPOS = ["certificado_existente", "certificado_nuevo", "anticipo", "fondo_reparo"];
+const fechaAr = (f) => String(f).split("-").reverse().join("/");
 
 // Un error que se le muestra tal cual a quien carga (409).
 class Rechazo extends Error {}
@@ -145,7 +149,7 @@ router.post("/:id/imputar", authMiddleware, hasRole(["admin", "operator"]), asyn
       let usado = 0;
       for (const [k, it] of lista.entries()) {
         const n = `Renglón ${k + 1}: `;
-        if (!TIPOS.includes(it.tipo)) throw new Rechazo(`${n}hay que elegir si es un certificado ya cargado, uno nuevo o un anticipo.`);
+        if (!TIPOS.includes(it.tipo)) throw new Rechazo(`${n}hay que elegir si es un certificado ya cargado, uno nuevo, un anticipo o un fondo de reparo.`);
         if (it.tipo === "certificado_existente") {
           const cert = await Certificado.findByPk(it.certificado_id, { transaction: t, lock: t.LOCK.UPDATE });
           if (!cert) throw new Rechazo(`${n}el certificado no existe.`);
@@ -165,6 +169,36 @@ router.post("/:id/imputar", authMiddleware, hasRole(["admin", "operator"]), asyn
           await AnticipoObra.create({
             obra_id: obra.id, fecha_cobro: fechaCobro, monto: it.monto, cobro_sin_imputar_id: cobro.id, creado_por_id: req.user?.id ?? null,
             observaciones: texto(it.observaciones, 300) || texto(`Cobro del ${fechaCobro.split("-").reverse().join("/")}${cobro.pagador ? ` (${cobro.pagador})` : ""}`, 300),
+          }, { transaction: t });
+          continue;
+        }
+        if (it.tipo === "fondo_reparo") {
+          // La devolución del fondo de reparo, cobrada en la fecha del cobro. Como
+          // en la obra: el certificado del que es, si se sabe; si no, sin él.
+          let origen = null;
+          if (it.certificado_origen_id) {
+            origen = await Certificado.findByPk(Number(it.certificado_origen_id), { transaction: t });
+            if (!origen || Number(origen.obra_id) !== obra.id || origen.tipo === "devolucion_fondo_reparo") {
+              throw new Rechazo(`${n}el certificado elegido no es de ${obra.nombre}.`);
+            }
+            if (await Certificado.findOne({ where: { obra_id: obra.id, tipo: "devolucion_fondo_reparo", numero: String(origen.numero).trim() }, transaction: t })) {
+              throw new Rechazo(`${n}ya está cargado el fondo de reparo del certificado N° ${origen.numero} en ${obra.nombre}: si es ese, elegilo como "ya cargado".`);
+            }
+          } else if (await Certificado.findOne({
+            where: { obra_id: obra.id, tipo: "devolucion_fondo_reparo", certificado_origen_id: null, monto: r2(it.monto), fecha_cobro: fechaCobro },
+            transaction: t,
+          })) {
+            throw new Rechazo(`${n}ya hay un fondo de reparo de $${Number(it.monto).toLocaleString("es-AR")} cobrado el ${fechaAr(fechaCobro)} en ${obra.nombre}: esa plata ya está cargada en la obra.`);
+          }
+          const presentado = it.fecha_presentacion || fechaCobro;
+          if (!esFecha(presentado)) throw new Rechazo(`${n}la fecha de presentación no es válida.`);
+          if (presentado > fechaCobro) throw new Rechazo(`${n}el fondo de reparo no se puede haber presentado después de cobrarlo.`);
+          await verificarPeriodo([presentado, fechaCobro], t, "el fondo de reparo cae en ese mes");
+          await Certificado.create({
+            obra_id: obra.id, tipo: "devolucion_fondo_reparo", certificado_origen_id: origen?.id || null,
+            numero: origen ? String(origen.numero).trim() : "", monto: it.monto,
+            fecha_presentacion: presentado, estado: "cobrado", fecha_cobro: fechaCobro, cobro_sin_imputar_id: cobro.id,
+            observaciones: texto(it.observaciones, 2000) || `Devolución del fondo de reparo cobrada el ${fechaAr(fechaCobro)}${cobro.pagador ? ` (${cobro.pagador})` : ""}: vino de un cobro sin obra asignada.`,
           }, { transaction: t });
           continue;
         }

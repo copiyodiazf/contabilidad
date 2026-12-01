@@ -78,7 +78,11 @@
           </select>
           <input v-else v-model="nuevo.numero" placeholder="N° (ej: 1)" style="width:130px;" />
           <input v-model="nuevo.monto" type="number" step="0.01" :placeholder="esDevolucion(nuevo) ? 'Monto del fondo de reparo' : 'Monto neto (final)'" />
-          <label v-if="!esDevolucion(nuevo)">Presentado <input v-model="nuevo.fecha_presentacion" type="date" :max="hoyMax" /></label>
+          <!-- Si ya se cobró, la presentación puede quedar vacía: se toma la del
+               cobro (pedido de la contadora de Falube, 01/12/2026). -->
+          <label v-if="!esDevolucion(nuevo)">Presentado <small v-if="nuevo.fecha_cobro" class="opc">(si se sabe)</small>
+            <input v-model="nuevo.fecha_presentacion" type="date" :max="nuevo.fecha_cobro || hoyMax" />
+          </label>
           <!-- Casi siempre se carga cuando ya se cobró (pedido de un socio, 08/10/2026):
                antes había que cargarlo y después marcarlo cobrado aparte. -->
           <label>Cobrado el <input v-model="nuevo.fecha_cobro" type="date" :min="nuevo.fecha_presentacion || undefined" :max="hoyMax" /></label>
@@ -94,7 +98,8 @@
           </label>
           <button class="btn-action" @click="agregar" :disabled="guardando">Agregar</button>
         </div>
-        <small v-if="!esDevolucion(nuevo)" style="color:var(--color-text-muted); display:block;">Si ya se cobró, poné la fecha en <b>Cobrado el</b>: queda cobrado en esa fecha y entra a la caja ese día. Si todavía no, dejala vacía.</small>
+        <small v-if="!esDevolucion(nuevo)" style="color:var(--color-text-muted); display:block;">Si ya se cobró, poné la fecha en <b>Cobrado el</b>: queda cobrado en esa fecha y entra a la caja ese día. Si todavía no, dejala vacía.
+          Si se cobró y no sabés cuándo se presentó, dejá <b>Presentado</b> vacío: se toma el día del cobro.</small>
         <small v-if="!esDevolucion(nuevo)" style="color:var(--color-text-muted);">Cargá el <b>neto final</b> del certificado (ya con todos los débitos y créditos aplicados).
           Si el fondo de reparo se presenta y se cobra aparte, elegí <b>Fondo de reparo</b>.</small>
         <small v-else style="color:var(--color-text-muted);">El fondo de reparo que el comitente devuelve <b>aparte</b> del certificado. Alcanza con el
@@ -195,7 +200,7 @@
                   </label>
                   <label v-else>N° <input v-model="edicion.numero" style="width:110px;" /></label>
                   <label>Monto <input type="number" step="0.01" v-model="edicion.monto" style="width:150px;" /></label>
-                  <label>Presentado <input type="date" v-model="edicion.fecha_presentacion" :max="hoyMax" /></label>
+                  <label>Presentado <input type="date" v-model="edicion.fecha_presentacion" :max="edicion.fecha_cobro || hoyMax" /></label>
                   <!-- Si la fecha de cobro quedó mal (pedido de un socio, 08/10/2026). Vacía:
                        todavía no se cobró. -->
                   <label>Cobrado el <input type="date" v-model="edicion.fecha_cobro" :min="edicion.fecha_presentacion || undefined" :max="hoyMax" /></label>
@@ -311,11 +316,11 @@ export default {
     },
     async agregar() {
       const dev = this.esDevolucion(this.nuevo);
-      if (dev ? (!this.nuevo.monto || (!this.nuevo.fecha_cobro && !this.nuevo.fecha_presentacion))
-        : (!this.nuevo.numero || !this.nuevo.monto || !this.nuevo.fecha_presentacion)) {
+      const sinFecha = !this.nuevo.fecha_cobro && !this.nuevo.fecha_presentacion;
+      if (dev ? (!this.nuevo.monto || sinFecha) : (!this.nuevo.numero || !this.nuevo.monto || sinFecha)) {
         this.toast.warning(dev
           ? "Completá el monto del fondo de reparo y el día en que se cobró."
-          : "Completá número, monto y fecha de presentación."); return;
+          : "Completá número, monto y la fecha de presentación (o la de cobro, si ya se cobró)."); return;
       }
       this.guardando = true;
       try {
@@ -326,7 +331,7 @@ export default {
         if (dev) { if (this.nuevo.certificado_origen_id) fd.append("certificado_origen_id", this.nuevo.certificado_origen_id); }
         else fd.append("numero", this.nuevo.numero);
         fd.append("monto", this.nuevo.monto);
-        // Un fondo de reparo sin fecha de presentación: el servidor pone la del cobro.
+        // Sin fecha de presentación (fondo de reparo, o certificado ya cobrado): el servidor pone la del cobro.
         if (this.nuevo.fecha_presentacion) fd.append("fecha_presentacion", this.nuevo.fecha_presentacion);
         if (this.nuevo.fecha_cobro) {
           fd.append("estado", "cobrado");
@@ -398,10 +403,11 @@ export default {
     async guardarEdicion(c) {
       const e = this.edicion;
       const dev = this.esDevolucion(e);
-      if (dev ? (!(Number(e.monto) > 0) || (!e.fecha_presentacion && !e.fecha_cobro))
-        : (!String(e.numero || "").trim() || !(Number(e.monto) > 0) || !e.fecha_presentacion)) {
+      const sinFecha = !e.fecha_presentacion && !e.fecha_cobro;
+      if (dev ? (!(Number(e.monto) > 0) || sinFecha)
+        : (!String(e.numero || "").trim() || !(Number(e.monto) > 0) || sinFecha)) {
         this.toast.warning(dev ? "Completá el monto del fondo de reparo y el día en que se cobró."
-          : "Completá el número, el monto y la fecha de presentación."); return;
+          : "Completá el número, el monto y la fecha de presentación (o la de cobro, si ya se cobró)."); return;
       }
       this.guardando = true;
       try {

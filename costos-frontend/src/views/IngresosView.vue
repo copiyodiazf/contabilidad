@@ -16,7 +16,7 @@
     </div>
 
     <!-- Lo que entró del extracto sin saber todavía de qué obra es -->
-    <CobrosSinObra :obras="obras" :can-modify="authStore.canModify" @cambio="cargar" />
+    <CobrosSinObra ref="cobrosSinObra" :obras="obras" :can-modify="authStore.canModify" @cambio="cargar" />
 
     <!-- Resumen -->
     <div class="tarjetas">
@@ -121,6 +121,13 @@
           <button class="btn-action" style="width:100%; margin-top:12px;" :disabled="!destino" @click="irALaObra">
             Continuar
           </button>
+          <!-- Pedido de la contadora de Falube (01/12/2026): le devolvían fondos de
+               reparo sin saber de qué obra eran. Entra como cobro sin obra asignada
+               y se imputa a la obra cuando se sepa. -->
+          <button class="sin-obra" @click="sinSaberLaObra">
+            Todavía no sé de qué obra es
+            <small>Queda como cobro sin obra asignada: entra a la caja y se imputa a la obra cuando se sepa.</small>
+          </button>
         </div>
       </div>
     </div>
@@ -169,6 +176,10 @@ export default {
     fmt(v) { return Number(v || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
     nombreObra(id) { return this.obras.find((o) => o.id === Number(id))?.nombre || `Obra ${id}`; },
     limpiar() { this.filtros = { obra: "", estado: "", desde: "", hasta: "" }; this.cargar(); },
+    sinSaberLaObra() {
+      this.modalObra = false;
+      this.$refs.cobrosSinObra?.abrirAlta({ fondoReparo: this.paraDevolucion });
+    },
     irALaObra() {
       this.modalObra = false;
       this.$router.push({ name: "IngresosObra", params: { obraId: this.destino }, query: this.paraDevolucion ? { tipo: "devolucion_fondo_reparo" } : {} });
@@ -236,4 +247,7 @@ export default {
 .obra-op { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border: 1.5px solid var(--color-surface-2); border-radius: 10px; margin: 6px 0; cursor: pointer; }
 .obra-op input { width: auto; }
 .obra-op.activa { border-color: var(--color-accent); background: var(--color-accent-dim); }
+.sin-obra { display: block; width: 100%; margin-top: 10px; padding: 9px 12px; border: 1.5px dashed var(--color-surface-2); border-radius: 10px; background: none; cursor: pointer; text-align: left; font-weight: 600; color: var(--color-accent); font-size: 0.9rem; }
+.sin-obra small { display: block; font-weight: 400; color: var(--color-text-muted); font-size: 0.78rem; margin-top: 2px; }
+.sin-obra:hover { border-color: var(--color-accent); }
 </style>

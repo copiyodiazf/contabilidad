@@ -7,11 +7,11 @@
       <div>
         <div class="card-title" style="margin:0;">🏦 Cobros sin obra asignada</div>
         <p class="csi-ayuda">
-          Lo que entró al banco y todavía no se sabe de qué certificado es. Cuenta en la caja desde el día que entró;
-          cuando llega el dato se <strong>imputa</strong> a uno o varios certificados o anticipos, y pasa a la obra.
+          Lo que entró al banco y todavía no se sabe de qué obra es: un certificado, un anticipo o un fondo de reparo.
+          Cuenta en la caja desde el día que entró; cuando llega el dato se <strong>imputa</strong> a la obra.
         </p>
       </div>
-      <button v-if="canModify" class="btn-action" @click="abrirAlta">
+      <button v-if="canModify" class="btn-action" @click="abrirAlta()">
         <i class="fas fa-plus"></i> Registrar cobro sin obra
       </button>
     </div>
@@ -66,7 +66,7 @@
     <div v-if="form" class="modal-overlay csi-modal" @click.self="form = null">
       <div class="modal-box">
         <div class="modal-header">
-          <h3>{{ form.id ? 'Corregir el cobro' : 'Registrar un cobro sin obra asignada' }}</h3>
+          <h3>{{ form.id ? 'Corregir el cobro' : form.fondoReparo ? 'Fondo de reparo sin obra asignada' : 'Registrar un cobro sin obra asignada' }}</h3>
           <button class="modal-close" @click="form = null">✕</button>
         </div>
         <div class="modal-body">
@@ -96,7 +96,11 @@
             <label>Observaciones (opcional)</label>
             <textarea v-model="form.observaciones" rows="2"></textarea>
           </div>
-          <p class="csi-nota">Entra a la caja en esta fecha como "certificados cobrados · sin obra asignada". Imputarlo después no cambia la caja: solo dice de qué obra era.</p>
+          <p v-if="form.fondoReparo" class="csi-nota">
+            La devolución del fondo de reparo entra a la caja en esta fecha, como cobro sin obra asignada. Cuando sepas de qué
+            obra es, tocá <b>Imputar a obra</b> y elegí <b>Un fondo de reparo</b>: pasa a la obra sin cambiar la caja.
+          </p>
+          <p v-else class="csi-nota">Entra a la caja en esta fecha como "certificados cobrados · sin obra asignada". Imputarlo después no cambia la caja: solo dice de qué obra era.</p>
           <button class="btn-action" style="width:100%;" :disabled="guardando" @click="guardar">
             {{ guardando ? 'Guardando...' : (form.id ? 'Guardar cambios' : 'Registrar cobro') }}
           </button>
@@ -136,6 +140,7 @@
                   <option value="certificado_existente">Un certificado ya cargado</option>
                   <option value="certificado_nuevo">Un certificado nuevo</option>
                   <option value="anticipo">El anticipo</option>
+                  <option value="fondo_reparo">Un fondo de reparo (devolución)</option>
                 </select>
               </div>
             </div>
@@ -160,11 +165,21 @@
                 <label>N° de certificado</label>
                 <input v-model="p.numero" maxlength="40" />
               </div>
+              <!-- Del fondo de reparo casi nunca se sabe de qué certificado es: va sin él. -->
+              <div v-if="p.tipo === 'fondo_reparo'" class="form-group">
+                <label>De qué certificado (opcional)</label>
+                <select v-model="p.certificado_origen_id" :disabled="!p.obra_id">
+                  <option value="">{{ p.obra_id ? 'No sé de cuál es' : 'Primero la obra' }}</option>
+                  <option v-for="ct in certificadosDeObra(p.obra_id)" :key="ct.id" :value="String(ct.id)">
+                    N° {{ ct.numero }} · presentado {{ formatFecha(ct.fecha_presentacion) }}
+                  </option>
+                </select>
+              </div>
               <div class="form-group">
                 <label>Monto</label>
                 <input type="number" step="0.01" min="0" v-model="p.monto" />
               </div>
-              <div v-if="p.tipo === 'certificado_nuevo'" class="form-group">
+              <div v-if="p.tipo === 'certificado_nuevo' || p.tipo === 'fondo_reparo'" class="form-group">
                 <label>Presentado el (opcional)</label>
                 <input type="date" v-model="p.fecha_presentacion" :max="imputando.fecha" />
               </div>
@@ -193,9 +208,11 @@ import api from "../config/axios.Config.js";
 import { useToast } from "vue-toastification";
 import { formatFecha } from "../utils/fechas.js";
 
-const parteVacia = (monto = "") => ({
-  tipo: "certificado_existente", obra_id: "", certificado_id: "", numero: "", monto, fecha_presentacion: "",
+const parteVacia = (monto = "", tipo = "certificado_existente") => ({
+  tipo, obra_id: "", certificado_id: "", certificado_origen_id: "", numero: "", monto, fecha_presentacion: "",
 });
+// Un cobro registrado como fondo de reparo: al imputarlo, ya se propone eso.
+const esDeFondoDeReparo = (c) => /fondo de reparo/i.test(c?.observaciones || "");
 
 export default {
   name: "CobrosSinObra",
@@ -236,8 +253,12 @@ export default {
         this.pendientes = data.pendientes || 0;
       } catch { this.cobros = []; } finally { this.cargando = false; }
     },
-    abrirAlta() {
-      this.form = { id: null, fecha: this.hoy, importe: "", pagador: "", referencia: "", observaciones: "", bloqueaFecha: false };
+    // { fondoReparo: true }: desde "Fondo de reparo → Todavía no sé de qué obra es".
+    abrirAlta({ fondoReparo = false } = {}) {
+      this.form = {
+        id: null, fecha: this.hoy, importe: "", pagador: "", referencia: "", bloqueaFecha: false, fondoReparo,
+        observaciones: fondoReparo ? "Devolución del fondo de reparo" : "",
+      };
     },
     abrirEdicion(c) {
       this.form = {
@@ -274,7 +295,9 @@ export default {
       const que = i.tipo === "anticipo" ? `el anticipo de ${i.obra}`
         : i.devolucion_fondo_reparo ? `el fondo de reparo${i.numero ? ` del certificado N° ${i.numero}` : ""} de ${i.obra}`
         : `el certificado N° ${i.numero} de ${i.obra}`;
-      const consecuencia = i.tipo === "anticipo" ? "El anticipo se borra" : "El certificado vuelve a quedar presentado, sin cobrar";
+      const consecuencia = i.tipo === "anticipo" ? "El anticipo se borra"
+        : i.devolucion_fondo_reparo ? "El fondo de reparo queda en la obra sin cobrar (si no va, se borra desde la obra)"
+        : "El certificado vuelve a quedar presentado, sin cobrar";
       if (!confirm(`¿Deshacer la imputación a ${que}? ${consecuencia} y los $${this.fmt(i.monto)} vuelven a quedar sin imputar.`)) return;
       try {
         await api.post(`/cobros-sin-imputar/${c.id}/desimputar`, { tipo: i.tipo, id: i.id });
@@ -287,11 +310,12 @@ export default {
     // ── Imputar ──
     abrirImputar(c) {
       this.imputando = c;
-      this.partes = [parteVacia()];
+      this.partes = [esDeFondoDeReparo(c) ? parteVacia(c.saldo, "fondo_reparo") : parteVacia()];
       this.certificadosDe = {};
     },
     async alCambiarObra(p) {
       p.certificado_id = "";
+      p.certificado_origen_id = "";
       if (!p.obra_id || this.certificadosDe[p.obra_id]) return;
       try {
         const lista = (await api.get("/certificados", { params: { obra_id: p.obra_id } })).data || [];
@@ -300,6 +324,7 @@ export default {
     },
     alCambiarTipo(p) {
       p.certificado_id = "";
+      p.certificado_origen_id = "";
       // Lo nuevo arranca con lo que falta imputar: casi siempre es eso.
       if (p.tipo !== "certificado_existente" && !p.monto) p.monto = Math.max(0, this.restante) || "";
     },
@@ -307,6 +332,10 @@ export default {
     presentadosDe(obraId) {
       return (this.certificadosDe[obraId] || [])
         .filter((c) => c.estado !== "cobrado" && String(c.fecha_presentacion).slice(0, 10) <= this.imputando.fecha);
+    },
+    // De qué certificado puede ser un fondo de reparo: los de la obra (no otro fondo de reparo).
+    certificadosDeObra(obraId) {
+      return (this.certificadosDe[obraId] || []).filter((c) => c.tipo !== "devolucion_fondo_reparo");
     },
     usadoEnOtra(certId, k) {
       return this.partes.some((p, j) => j !== k && p.tipo === "certificado_existente" && Number(p.certificado_id) === certId);
@@ -334,8 +363,10 @@ export default {
         const imputaciones = this.partes.map((p) => ({
           tipo: p.tipo, obra_id: Number(p.obra_id),
           certificado_id: p.certificado_id ? Number(p.certificado_id) : undefined,
-          numero: p.numero || undefined, monto: p.tipo === "certificado_existente" ? undefined : Number(p.monto),
+          numero: p.tipo === "certificado_nuevo" ? p.numero || undefined : undefined,
+          monto: p.tipo === "certificado_existente" ? undefined : Number(p.monto),
           fecha_presentacion: p.fecha_presentacion || undefined,
+          certificado_origen_id: p.tipo === "fondo_reparo" && p.certificado_origen_id ? Number(p.certificado_origen_id) : undefined,
         }));
         await api.post(`/cobros-sin-imputar/${this.imputando.id}/imputar`, { imputaciones });
         this.toast.success("Cobro imputado: ya figura en la obra");
