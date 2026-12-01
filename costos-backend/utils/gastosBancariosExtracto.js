@@ -77,7 +77,10 @@ function deEsteBanco(lista, bancoExtracto, reservados) {
   if (!bancoExtracto) return { gastos: libres, deOtroBanco: [] };
   const deOtroBanco = libres.filter((x) => bancoDelGasto(x) && bancoDelGasto(x) !== bancoExtracto);
   const propios = libres.filter((x) => bancoDelGasto(x) === bancoExtracto);
-  return { gastos: propios.length ? propios : libres.filter((x) => !bancoDelGasto(x)), deOtroBanco };
+  const sinBanco = libres.filter((x) => !bancoDelGasto(x));
+  // `sinBanco`: los que no dicen banco cuando hay propios; el lote los suma solo
+  // si con ellos el total da justo lo del banco (ver armarLote).
+  return { gastos: propios.length ? propios : sinBanco, deOtroBanco, sinBanco: propios.length ? sinBanco : [] };
 }
 
 /**
@@ -136,6 +139,38 @@ export function porTramos(movs, gastos) {
   return { pares, tramos };
 }
 
+/**
+ * Como porTramos, pero el corte lo dice el importe y no la fecha del gasto.
+ *
+ * En el Galicia de octubre de MDF la contadora cargó el impuesto en dos gastos
+ * con la misma fecha (30/10): el primero con lo del 20 al 30 y, cuando el
+ * extracto mostró la diferencia, otro con lo del 01 al 16 (01/12/2026). Por
+ * fecha no se podían separar. Si en algún orden de los gastos los renglones del
+ * banco, en orden de fecha, se cortan en tramos seguidos que dan al centavo cada
+ * gasto, cada renglón va al gasto de su tramo. Hasta 5 gastos (120 órdenes).
+ */
+export function porTramosPorImporte(movs, gastos) {
+  if (!gastos.length || gastos.length > 5) return null;
+  const dia = (x) => String(x || "").slice(0, 10);
+  const m = [...movs].sort((a, b) => dia(a.fecha).localeCompare(dia(b.fecha)) || (Number(a.orden) || 0) - (Number(b.orden) || 0) || a.id - b.id);
+  const ordenes = (lista) => (lista.length <= 1 ? [lista] : lista.flatMap((x, i) => ordenes([...lista.slice(0, i), ...lista.slice(i + 1)]).map((r) => [x, ...r])));
+  for (const orden of ordenes(gastos)) {
+    const pares = [], tramos = [];
+    let i = 0, bien = true;
+    for (const [k, x] of orden.entries()) {
+      const tramo = [];
+      let suma = 0;
+      const ultimo = k === orden.length - 1;
+      while (i < m.length && (ultimo || suma < Number(x.libre) - 0.005)) { suma = r2(suma + Math.abs(Number(m[i].importe))); tramo.push(m[i++]); }
+      if (!tramo.length || Math.abs(suma - Number(x.libre)) >= 0.01) { bien = false; break; }
+      for (const y of tramo) pares.push({ movimiento_id: y.id, destino_id: x.id });
+      tramos.push({ destino_id: x.id, gasto: x.descripcion, fecha_gasto: x.fecha, importe: suma, cantidad: tramo.length, desde: dia(tramo[0].fecha), hasta: dia(tramo[tramo.length - 1].fecha) });
+    }
+    if (bien && i === m.length) return { pares, tramos };
+  }
+  return null;
+}
+
 /** La cuenta del lote, sin tocar la base: `gastos` son los de casa central de los rubros del banco. */
 export function armarLote(filas, { catalogo, gastos = [], banco = null, enganchado = new Map(), reservados = new Set(), periodo = null }) {
   const bancoExtracto = bancoDeNombre(banco);
@@ -180,9 +215,19 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
     // Los gastos de ese concepto en el mes (hasta una semana después: el del 30 se carga el 1°).
     const delConcepto = (x) => x.rubro_flujo_id === cc.rubro.id && (!cc.concepto || x.concepto_id === cc.concepto.id);
     const entre = (x, d, h) => dia(x.fecha) >= d && dia(x.fecha) <= h;
-    const { gastos: enElMes, deOtroBanco } = deEsteBanco(gastos.filter((x) => delConcepto(x) && entre(x, `${g.mes}-01`, correr(finDeMes(g.mes), 7))), bancoExtracto, reservados);
+    const { gastos: enElMes, deOtroBanco, sinBanco } = deEsteBanco(gastos.filter((x) => delConcepto(x) && entre(x, `${g.mes}-01`, correr(finDeMes(g.mes), 7))), bancoExtracto, reservados);
     const libre = (x) => r2(Number(x.monto) - (enganchado.get(`gasto_admin:${x.id}`) || 0));
     const disponibles = enElMes.filter((x) => libre(x) > 0.009);
+    // Un gasto del concepto que no dice el banco cuenta si con él el total da
+    // justo lo del banco: la contadora de MDF cargó la diferencia de octubre sin
+    // poner "Galicia" (01/12/2026) y el lote le seguía proponiendo corregir el
+    // otro gasto, que con eso quedaba contado dos veces.
+    const sumaDe = (l) => r2(l.reduce((s, x) => s + libre(x), 0));
+    const sinBancoLibres = (sinBanco || []).filter((x) => libre(x) > 0.009);
+    if (sinBancoLibres.length && Math.abs(sumaDe(disponibles) - importe) >= 0.01 && Math.abs(sumaDe([...disponibles, ...sinBancoLibres]) - importe) < 0.01) {
+      disponibles.push(...sinBancoLibres);
+      base.nota_sin_banco = `${sinBancoLibres.map((x) => `"${x.descripcion}"`).join(" y ")} no ${sinBancoLibres.length > 1 ? "dicen" : "dice"} el banco, pero con ${sinBancoLibres.length > 1 ? "ellos" : "él"} el total da justo lo del banco.`;
+    }
     const resumen = (x) => ({ id: x.id, descripcion: x.descripcion, fecha: x.fecha, monto: Number(x.monto), libre: libre(x) });
     if (deOtroBanco.length) base.otro_banco = deOtroBanco.map((x) => ({ id: x.id, descripcion: x.descripcion, banco: bancoDelGasto(x), monto: Number(x.monto) }));
 
@@ -217,7 +262,9 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
       if (pares.every(Boolean)) { lote.ya_registrados.push({ ...base, gastos: disponibles.map(resumen), pares: pares.map(([m, x]) => ({ movimiento_id: m, destino_id: x.id })), gasto: `${disponibles.length} gastos`, fecha_gasto: disponibles[0].fecha }); continue; }
     }
     lote.a_revisar.push({ ...base, gastos: disponibles.map(resumen), importe_sistema: suma,
-      motivo: `hay ${disponibles.length} gastos de este concepto en el mes que suman $${fmt(suma)} y el banco dice $${fmt(importe)}: engancharlos a mano` });
+      motivo: Math.abs(suma - importe) < 0.01
+        ? `hay ${disponibles.length} gastos de este concepto en el mes que suman justo lo del banco ($${fmt(importe)}), pero no se pueden aparear con los renglones: engancharlos a mano`
+        : `hay ${disponibles.length} gastos de este concepto en el mes que suman $${fmt(suma)} y el banco dice $${fmt(importe)}: engancharlos a mano` });
   }
 
   // Por tramos. En el BSE de octubre de MDF la contadora cargó el impuesto ley
@@ -232,7 +279,8 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
     const hermano = r.ley ? lote.a_registrar.find((x) => x.mes === r.mes && x.ley && x.clave !== r.clave) : null;
     for (const juntos of hermano ? [[r], [r, hermano]] : [[r]]) {
       const ids = juntos.flatMap((x) => x.movimiento_ids);
-      const t = porTramos(ids.map((id) => porId.get(id)).filter(Boolean), r.gastos);
+      const renglones = ids.map((id) => porId.get(id)).filter(Boolean);
+      const t = porTramos(renglones, r.gastos) || porTramosPorImporte(renglones, r.gastos);
       if (!t) continue;
       for (const x of juntos) { const l = lote.a_revisar.includes(x) ? lote.a_revisar : lote.a_registrar; l.splice(l.indexOf(x), 1); }
       const desde = t.tramos[0].desde, hasta = t.tramos[t.tramos.length - 1].hasta;
@@ -245,7 +293,7 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
         gastos: r.gastos, pares: t.pares, tramos: t.tramos,
         gasto: `${t.tramos.length} gastos, por tramos`, fecha_gasto: t.tramos[t.tramos.length - 1].fecha_gasto,
         nota: `Cargado en ${t.tramos.length} tramos${juntos.length > 1 ? ", con débitos y créditos juntos" : ""}: ${t.tramos
-          .map((x) => `el gasto del ${ddmm(x.fecha_gasto)} ($ ${fmt(x.importe)}) son los ${x.cantidad} renglones del ${ddmm(x.desde)} al ${ddmm(x.hasta)}`).join("; ")}. Coincide al centavo.`,
+          .map((x) => `el gasto "${x.gasto}" del ${ddmm(x.fecha_gasto)} ($ ${fmt(x.importe)}) son los ${x.cantidad} renglones del ${ddmm(x.desde)} al ${ddmm(x.hasta)}`).join("; ")}. Coincide al centavo.${r.nota_sin_banco ? " " + r.nota_sin_banco : ""}`,
       });
       break;
     }
