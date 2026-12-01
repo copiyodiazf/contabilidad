@@ -127,10 +127,15 @@
     <div v-if="modalAgregar" class="modal-overlay" @click.self="cerrarModal">
       <div class="modal-box">
         <div class="modal-header">
-          <h3>{{ editando ? 'Editar' : 'Nuevo' }} gasto de casa central</h3>
+          <h3>{{ editando ? 'Editar' : (form.reparto_pendiente ? 'Pago de seguro' : 'Nuevo') }} {{ form.reparto_pendiente && !editando ? '' : 'gasto de casa central' }}</h3>
           <button @click="cerrarModal" class="modal-close">✕</button>
         </div>
         <div style="padding:20px; display:flex; flex-direction:column; gap:14px;">
+          <!-- Desde Gastos → Seguros: se paga todo junto y se reparte después. -->
+          <p v-if="form.reparto_pendiente && !editando" class="aviso-seguro">
+            Cargá el pago completo, tal como salió del banco. Después, en <b>Seguros</b>, lo repartís entre las obras;
+            mientras tanto cuenta como gasto de oficina.
+          </p>
           <!-- Rubro y concepto (la lista la editan las contadoras) -->
           <div class="form-group" style="margin:0;">
             <label>Rubro *</label>
@@ -820,6 +825,8 @@ const formVacio = () => ({
   moneda: "ARS", tipo_cambio: "",
   ya_pagado: false, fecha_pago: "",
   reparto_multiple: false,
+  // Pago de seguro desde Gastos → Seguros: queda para repartir después.
+  reparto_pendiente: false,
   // Pagado de más: la diferencia queda a favor con el proveedor.
   saldo_a_favor: false,
 });
@@ -1389,6 +1396,7 @@ export default {
       // Las facturas van siempre (aunque sea una lista vacía) para que sacar la
       // última también se guarde.
       fd.append("reparto_multiple", this.form.reparto_multiple ? "true" : "false");
+      if (!this.editando && this.form.reparto_pendiente) fd.append("reparto_pendiente", "true");
       fd.append("facturas", JSON.stringify((this.form.facturas || []).map((original) => {
         const f = this.enDolares
           ? { ...original, monto_total: this.aPesos(original.monto_total), no_gravado: original.no_gravado === "" ? "" : this.aPesos(original.no_gravado) }
@@ -1535,6 +1543,9 @@ export default {
         const r = this.catalogo.find((x) => String(x.nombre).trim().toLowerCase() === String(q.rubro).trim().toLowerCase());
         if (r) this.form.rubro_flujo_id = r.id;
       }
+      if (q.rubro_id && this.catalogo.some((x) => x.id === Number(q.rubro_id))) this.form.rubro_flujo_id = Number(q.rubro_id);
+      // Desde Gastos → Seguros: el pago se reparte entre las obras después.
+      if (q.reparto_pendiente) this.form.reparto_pendiente = true;
       this.modalAgregar = true;
       if (q.fecha && q.monto) {
         await this.$nextTick();
@@ -1607,6 +1618,7 @@ export default {
 .modal-box { background: var(--color-surface); border-radius: 14px; width: 100%; max-width: 500px; max-height: 85vh; overflow-y: auto; box-shadow: 0 8px 32px rgba(var(--accent-rgb),0.2); }
 .modal-header { display: flex; justify-content: space-between; align-items: center; padding: 18px 20px; border-bottom: 2px solid var(--color-surface-2); }
 .modal-header h3 { margin: 0; color: var(--color-accent); font-size: 1rem; }
+.aviso-seguro { margin: 0; padding: 8px 12px; border-radius: 8px; background: rgba(42,120,214,0.08); font-size: 0.85rem; color: var(--color-text-muted); }
 .modal-close { background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--color-text-muted); }
 .paga-otros { flex: 1 0 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 8px; background: #fff7ed; border: 1px dashed #fdba74; font-size: 0.82rem; }
 .paga-otros-tilde { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }

@@ -702,6 +702,8 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
           monto: montoFinal,
           moneda: moneda.moneda, tipo_cambio: moneda.tipo_cambio,
           reparto_multiple: repartoMultiple,
+          // Registrado desde Seguros: se reparte entre las obras después.
+          reparto_pendiente: String(req.body.reparto_pendiente) === "true" && !repartoMultiple,
           periodo_tipo: periodoSueldo?.periodo_tipo || null, quincena: periodoSueldo?.quincena || null,
           monto_contado: contado.monto || null, medio_contado: contado.monto ? contado.medio : null,
           ...(clasif ? {

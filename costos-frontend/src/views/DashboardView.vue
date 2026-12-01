@@ -227,6 +227,9 @@ export default {
             // Ver y sumar gastos de varias categorías juntas (por rubro).
             { texto: "Buscar y sumar gastos", icono: "fa-layer-group", ruta: "GastosCategoria", params: { categoria: "todos" },
               ayuda: "de varias categorías juntas: tildás los rubros y ves el total", ver: a.canViewCostos },
+            // El seguro del personal se paga todo junto y se reparte después (01/12/2026).
+            { texto: "Seguros", icono: "fa-umbrella", ruta: "Seguros",
+              ayuda: "pagar todo junto a la aseguradora y repartirlo después entre las obras", ver: a.canViewCostos },
             { texto: "Rubros y conceptos", icono: "fa-list-check", ruta: "CatalogoGastos",
               ayuda: "la lista de rubros y conceptos de los formularios", ver: a.canModify },
             // Vuelve al menú del lado de los gastos: el circuito de compras se

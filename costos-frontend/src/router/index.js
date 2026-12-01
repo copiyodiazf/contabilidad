@@ -42,6 +42,7 @@ import CostoRealObraView from "../views/CostoRealObraView.vue";
 import ComparativaObraView from "../views/ComparativaObraView.vue";
 import IngresosObraView from "../views/IngresosObraView.vue";
 import IngresosView from "../views/IngresosView.vue";
+import SegurosView from "../views/SegurosView.vue";
 import ProrrateoView from "../views/ProrrateoView.vue";
 import CrearObraView from "../views/CrearObraView.vue";
 import PapeleraView from "../views/PapeleraView.vue";
@@ -113,6 +114,7 @@ const routes = [
       { path: "empleados", name: "Empleados", component: EmpleadosView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
       { path: "liquidacion", name: "Liquidacion", component: LiquidacionView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
       { path: "ingresos", name: "Ingresos", component: IngresosView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
+      { path: "seguros", name: "Seguros", component: SegurosView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
       { path: "facturacion", name: "Facturacion", component: FacturacionView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
       { path: "flujo-caja", name: "FlujoCaja", component: FlujoCajaView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },
       { path: "proyeccion-caja", name: "ProyeccionCaja", component: ProyeccionCajaView, meta: { requiresAuth: true, requiresRole: "canViewCostos" } },

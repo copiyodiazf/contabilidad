@@ -494,7 +494,10 @@ export async function sincronizarRepartoAdmin({ gastoAdminId, facturas, repartoM
   const guardadas = await FacturaGasto.findAll({
     where: { gasto_admin_id: gastoAdminId }, order: [["orden", "ASC"], ["id", "ASC"]], transaction,
   });
-  await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId }, transaction });
+  // Las filas sin factura son el reparto de un pago sin comprobante (Gastos →
+  // Seguros, guardarRepartoDirecto): el formulario del gasto no las muestra, así
+  // que corregir el gasto no las toca. Solo un reparto por factura las reemplaza.
+  await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId, factura_gasto_id: { [Op.ne]: null } }, transaction });
 
   const filas = [];
   for (const [i, f] of guardadas.entries()) {
@@ -514,7 +517,40 @@ export async function sincronizarRepartoAdmin({ gastoAdminId, facturas, repartoM
       if (obra) filas.push({ obra_id: obra, factura_gasto_id: f.id, importe: r2(s * p.importe) });
     }
   }
+  if (filas.length) await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId, factura_gasto_id: null }, transaction });
   for (const fila of filas) await GastoObra.create({ gasto_admin_id: gastoAdminId, ...fila }, { transaction });
+  return filas;
+}
+
+// ── El reparto de un pago sin factura (Gastos → Seguros) ─────────────────
+// El seguro del personal se le paga todo junto a la aseguradora y no trae
+// factura (pedido de la contadora de Falube, 01/12/2026): el reparto por
+// factura no le sirve. Acá el pago entero se reparte: cuánto va a cada obra; lo
+// que no va a ninguna queda en la oficina (estructura), como en todo gasto de
+// casa central. Las filas no tienen factura (`factura_gasto_id` null).
+
+/** Revisa el reparto de un pago entre obras. Devuelve el problema, o null. */
+export function validarRepartoDirecto(partes, monto) {
+  const lista = Array.isArray(partes) ? partes : [];
+  const pesos = (n) => `$${Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const vistas = new Set();
+  for (const [i, p] of lista.entries()) {
+    const obra = Number(p?.obra_id);
+    if (!(obra > 0)) return `El renglón ${i + 1} no dice a qué obra va.`;
+    if (!(Number(p.importe) > 0)) return `El renglón ${i + 1} necesita un importe mayor a 0.`;
+    if (vistas.has(obra)) return "Hay dos renglones para la misma obra: sumalos en uno solo.";
+    vistas.add(obra);
+  }
+  const suma = r2(lista.reduce((s, p) => s + Number(p.importe), 0));
+  if (suma > r2(monto) + 0.01) return `El reparto suma ${pesos(suma)} y el pago es de ${pesos(monto)}: sobran ${pesos(suma - r2(monto))}.`;
+  return null;
+}
+
+/** Deja guardado el reparto de un pago entre obras (reemplaza el que tenía). */
+export async function guardarRepartoDirecto({ gastoAdminId, partes, transaction }) {
+  await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId }, transaction });
+  const filas = (partes || []).map((p) => ({ gasto_admin_id: gastoAdminId, obra_id: Number(p.obra_id), importe: r2(p.importe), factura_gasto_id: null }));
+  for (const f of filas) await GastoObra.create(f, { transaction });
   return filas;
 }
 
@@ -540,8 +576,13 @@ export function porcionesDeAdmin(gasto, filas = []) {
   if (!filas || !filas.length || !(monto > 0)) return [{ obra_id: null, cuenta_relacionada_id: null, porcion: 1 }];
   const porObra = new Map();
   for (const f of filas) porObra.set(Number(f.obra_id), (porObra.get(Number(f.obra_id)) || 0) + Number(f.importe));
+  // Si el reparto suma más que el gasto (se le bajó el monto después de
+  // repartirlo), las obras se llevan el gasto entero en la misma proporción:
+  // nunca más de lo que se pagó.
+  const sumaFilas = [...porObra.values()].reduce((s, v) => s + v, 0);
+  const base = Math.max(monto, sumaFilas);
   const directas = [...porObra.entries()].map(([obra_id, importe]) => ({
-    obra_id, cuenta_relacionada_id: null, porcion: Math.min(1, importe / monto),
+    obra_id, cuenta_relacionada_id: null, porcion: Math.min(1, importe / base),
   }));
   const asignado = directas.reduce((s, d) => s + d.porcion, 0);
   const estructura = Math.max(0, 1 - asignado);
