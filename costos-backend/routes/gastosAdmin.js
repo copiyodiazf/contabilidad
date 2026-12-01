@@ -76,7 +76,7 @@ const includeClasificacion = [
 ];
 import upload from "../middlewares/upload.js";
 import GastoObra from "../models/GastoObra.js";
-import { validarRepartoAdmin, sincronizarRepartoAdmin, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe } from "../utils/repartoGasto.js";
+import { validarRepartoAdmin, sincronizarRepartoAdmin, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, sincronizarCreditosDelReparto, responderSiReparto } from "../utils/repartoGasto.js";
 import Gasto from "../models/Gasto.js";
 
 // En casa central, ¿la factura deja algo en la oficina? Lo que no va a una
@@ -214,6 +214,8 @@ function asignacionesDe(gasto, obras, monto = null, filasReparto = null) {
   };
   const nombre = new Map(obras.map((o) => [o.id, o.nombre]));
   for (const p of porcionesDeAdmin(gasto, filasReparto)) {
+    // Lo que se pagó por otra empresa (Seguros) no es costo de ninguna obra: es un crédito.
+    if (p.cuenta_relacionada_id) continue;
     if (p.obra_id) { sumar(p.obra_id, nombre.get(p.obra_id) || `Obra ${p.obra_id}`, total * p.porcion, true); continue; }
     for (const r of reparto) sumar(r.obra_id, r.obra_nombre, total * p.porcion * Number(r.pct), false);
   }
@@ -1189,6 +1191,7 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
     if (responderSiReemplazo(res, err)) return;
     if (responderSiExceso(res, err)) return;
     if (responderSiErrorComprobante(res, err)) return;
+    if (responderSiReparto(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al actualizar gasto administrativo" });
   }
@@ -1209,6 +1212,8 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
       await quitarMovimientosDeGasto({ gasto_admin_id: gasto.id }, { transaction: t });
       await quitarDeudasDeCheques({ gasto_admin_id: gasto.id }, { transaction: t });
       await quitarDeudasDePagos({ gasto_admin_id: gasto.id }, { transaction: t });
+      // Lo que se pagó por otra empresa (Seguros) deja de ser un crédito con ella.
+      await sincronizarCreditosDelReparto({ gastoAdminId: gasto.id, filas: [], transaction: t });
       // Y sus pagos: si quedaban vivos, el flujo los salteaba sin avisar.
       await quitarPagosDeGasto({ gasto_admin_id: gasto.id }, { transaction: t });
       // Soft-delete: los comprobantes quedan por si hay que recuperarlo.
@@ -1220,6 +1225,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
   } catch (err) {
     if (responderSiPeriodoCerrado(res, err)) return;
     if (responderSiSaldoAFavor(res, err)) return;
+    if (responderSiReparto(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al eliminar gasto administrativo" });
   }

@@ -257,11 +257,18 @@ router.get("/anual", authMiddleware, puedeVerCostos, async (req, res) => {
         // Las facturas de la oficina con rubro propio abren el gasto en su
         // rubro; el resto va con el del gasto, entero, como siempre.
         const { porAdmin: facturasRubroAdmin } = await facturasConRubro({ adminIds: admin.map((g) => g.id) });
-        const repartosAdmin = await repartosPorGastoAdmin([...facturasRubroAdmin.keys()]);
+        const repartosAdmin = await repartosPorGastoAdmin(admin.map((g) => g.id));
         for (const g of admin) {
           const esInversion = g.categoria === "inversiones";
-          const partes = facturasRubroAdmin.has(g.id)
-            ? porcionesConRubro(g, repartosAdmin.get(g.id), facturasRubroAdmin.get(g.id), true).map((p) => ({
+          // Lo pagado por cuenta de otra empresa (Seguros: el empleado de MDF en
+          // el pago de Falube a Sura) no es costo nuestro: es un crédito, y va a
+          // movimientos como en los gastos de obra.
+          const filas = repartosAdmin.get(g.id) || [];
+          const abrir = facturasRubroAdmin.has(g.id) || filas.some((f) => f.cuenta_relacionada_id);
+          const todas = abrir ? porcionesConRubro(g, filas, facturasRubroAdmin.get(g.id), true) : null;
+          const deOtraEmpresa = todas ? todas.filter((p) => p.cuenta_relacionada_id).reduce((s, p) => s + p.porcion, 0) : 0;
+          const partes = todas
+            ? todas.filter((p) => !p.cuenta_relacionada_id).map((p) => ({
                 porcion: p.porcion,
                 info: p.rubro_flujo_id ? rubroDe({ rubro_flujo_id: p.rubro_flujo_id, tipo: g.tipo, subtipo: g.subtipo, categoria: g.categoria }, porId, true) : rubroDe(g, porId, true),
               }))
@@ -275,15 +282,21 @@ router.get("/anual", authMiddleware, puedeVerCostos, async (req, res) => {
               if (cuenta(t.fecha)) fueraDelResultado[clave] = r2(fueraDelResultado[clave] + t.importe);
               continue;
             }
-            m.egresos = r2(m.egresos + t.importe);
+            const otra = r2(t.importe * deOtraEmpresa);
+            if (otra) {
+              m.movimientos = r2(m.movimientos + otra);
+              if (cuenta(t.fecha)) fueraDelResultado.movimientos = r2(fueraDelResultado.movimientos + otra);
+            }
+            const propio = r2(t.importe - otra);
+            m.egresos = r2(m.egresos + propio);
             if (cuenta(t.fecha)) {
               for (const p of partes) {
                 const parte = r2(t.importe * p.porcion);
                 acumular(porRubro, p.info.nombre, parte);
                 acumular(porCategoria, p.info.categoria, parte);
               }
-              acumular(porProveedor, g.proveedor, t.importe);
-              acumular(porObra, "Oficina (sin obra)", t.importe);
+              acumular(porProveedor, g.proveedor, propio);
+              acumular(porObra, "Oficina (sin obra)", propio);
             }
           }
         }

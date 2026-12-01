@@ -4,10 +4,21 @@
        junto a la aseguradora; se registra el pago como salió del banco y
        después se dice cuánto es de cada obra. Ver routes/seguros.js. -->
   <div>
+    <div class="seg-solapas">
+      <button v-for="t in TIPOS" :key="t.id" :class="['seg-solapa', { activa: tipo === t.id }]" @click="cambiarTipo(t.id)">
+        {{ t.titulo }}
+        <span v-if="pendientesPorTipo[t.id]" class="seg-badge" title="Pagos que faltan repartir">{{ pendientesPorTipo[t.id] }}</span>
+      </button>
+    </div>
     <div class="card seg-cab">
       <div>
-        <div class="card-title" style="margin:0;">☂️ Seguros</div>
-        <p class="ayuda">
+        <div class="card-title" style="margin:0;">{{ esCaucion ? '📜 Pólizas de caución' : '☂️ Seguros del personal' }}</div>
+        <p v-if="esCaucion" class="ayuda">
+          La aseguradora cobra juntas las pólizas de varias obras. Registrá el pago <strong>completo</strong>, tal como
+          salió del banco, y después decí cuánto es de cada obra: la caución es costo de la obra que garantiza. Lo que no
+          va a ninguna queda en la oficina. Mientras no se reparte, cuenta como gasto de oficina.
+        </p>
+        <p v-else class="ayuda">
           El seguro del personal se paga todo junto a la aseguradora. Registrá el pago <strong>completo</strong>, tal
           como salió del banco, y después repartilo entre las obras: cada obra se lleva su parte y lo que no va a
           ninguna (oficina, galpón, supervisores) queda en la oficina. Mientras no se reparte, cuenta como gasto de oficina.
@@ -18,12 +29,13 @@
           <option v-for="r in rubros" :key="r.id" :value="r.id">{{ r.nombre }}</option>
         </select>
         <button class="btn-action" :disabled="!rubros.length" @click="registrar">
-          <i class="fas fa-plus"></i> Registrar un pago de seguro
+          <i class="fas fa-plus"></i> {{ esCaucion ? 'Registrar un pago de pólizas' : 'Registrar un pago de seguro' }}
         </button>
       </div>
     </div>
     <p v-if="!cargando && !rubros.length" class="card seg-aviso">
-      No hay ningún rubro de seguros en el catálogo. Creá uno en Gastos → Rubros y conceptos (por ejemplo "SEGURO OBREROS").
+      No hay ningún rubro de {{ esCaucion ? 'pólizas de caución' : 'seguros' }} en el catálogo. Creá uno en Gastos → Rubros y
+      conceptos (por ejemplo "{{ esCaucion ? 'POLIZA DE CAUCION' : 'SEGURO OBREROS' }}").
     </p>
 
     <!-- Lo que falta repartir -->
@@ -55,7 +67,7 @@
             <span class="l">{{ x.nombre }}</span>
           </div>
         </div>
-        <div v-if="!pagos.length" class="vacio">No hay pagos de seguros en estas fechas.</div>
+        <div v-if="!pagos.length" class="vacio">No hay pagos de {{ esCaucion ? 'pólizas' : 'seguros' }} en estas fechas.</div>
         <div v-else class="table-wrapper">
           <table>
             <thead>
@@ -70,7 +82,10 @@
                 <td>
                   <span v-if="p.reparto_pendiente" class="chip pend">Falta repartir</span>
                   <template v-else>
-                    <span v-for="x in p.partes" :key="x.obra_id" class="chip">🏗 {{ x.obra }} <b>${{ fmt(x.importe) }}</b></span>
+                    <template v-for="x in p.partes" :key="x.obra_id ? 'o' + x.obra_id : 'c' + x.cuenta_relacionada_id">
+                      <span v-if="x.obra_id" class="chip">🏗 {{ x.obra }} <b>${{ fmt(x.importe) }}</b></span>
+                      <span v-else class="chip emp" title="Pagado por cuenta de otra empresa: queda en Deudas y créditos">🤝 {{ x.empresa }} (nos debe) <b>${{ fmt(x.importe) }}</b></span>
+                    </template>
                     <span v-if="p.en_oficina > 0.005" class="chip ofi">🏢 Oficina <b>${{ fmt(p.en_oficina) }}</b></span>
                   </template>
                   <small v-if="p.se_pasa" class="seg-alerta">El reparto suma más que el pago: corregilo.</small>
@@ -101,25 +116,32 @@
         <div class="modal-body">
           <p class="seg-nota" style="margin-top:0;">
             {{ repartiendo.proveedor || 'Aseguradora' }}: <b>${{ fmt(repartiendo.monto) }}</b>. Lo que no va a ninguna obra queda en la oficina.
+            <template v-if="empresas.length"> Lo de un empleado de otra empresa va a esa empresa (🤝): no es costo nuestro, queda que nos lo debe.</template>
           </p>
-          <div class="seg-modo">
+          <!-- La caución es por póliza: va por importe. -->
+          <div v-if="!esCaucion" class="seg-modo">
             <label><input type="radio" value="importe" v-model="modo" /> Por importe</label>
             <label><input type="radio" value="personas" v-model="modo" /> Por cantidad de personas</label>
           </div>
+          <p v-else class="seg-nota">Poné lo que corresponde a la póliza de cada obra (está en el detalle de la factura de la aseguradora).</p>
           <p v-if="modo === 'personas'" class="seg-nota">
             Poné cuántas personas hay en cada obra y en la oficina: el pago se divide en partes iguales por persona
             <template v-if="porPersona"> (<b>${{ fmt(porPersona) }}</b> cada una)</template>.
           </p>
 
           <div class="seg-lista">
-            <div v-for="o in obrasVisibles" :key="o.id" class="seg-renglon">
-              <span>🏗 {{ o.nombre }}<small v-if="!o.activa"> (terminada)</small></span>
-              <input v-if="modo === 'personas'" type="number" min="0" step="1" v-model="personas[o.id]" placeholder="0" class="seg-pers" />
-              <input v-if="modo === 'importe'" type="number" min="0" step="0.01" v-model="importes[o.id]" placeholder="0,00" />
-              <b v-else class="seg-calc">${{ fmt(importeDe(o.id)) }}</b>
+            <!-- Las obras y, al final, las otras empresas: en Falube el seguro de un
+                 empleado de MDF va en el mismo pago (01/12/2026). Esa parte no es
+                 costo: queda que esa empresa nos la debe (Deudas y créditos). -->
+            <div v-for="d in destinosVisibles" :key="d.clave" :class="['seg-renglon', { emp: d.cuenta_relacionada_id }]">
+              <span v-if="d.cuenta_relacionada_id">🤝 {{ d.nombre }} <small>(otra empresa: queda que nos lo debe)</small></span>
+              <span v-else>🏗 {{ d.nombre }}<small v-if="!d.activa"> (terminada)</small></span>
+              <input v-if="modo === 'personas'" type="number" min="0" step="1" v-model="personas[d.clave]" placeholder="0" class="seg-pers" />
+              <input v-if="modo === 'importe'" type="number" min="0" step="0.01" v-model="importes[d.clave]" placeholder="0,00" />
+              <b v-else class="seg-calc">${{ fmt(importeDe(d.clave)) }}</b>
             </div>
             <div class="seg-renglon ofi">
-              <span>🏢 Oficina <small>(galpón, oficina, supervisores)</small></span>
+              <span>🏢 Oficina <small v-if="!esCaucion">(galpón, oficina, supervisores)</small></span>
               <input v-if="modo === 'personas'" type="number" min="0" step="1" v-model="personasOficina" placeholder="0" class="seg-pers" />
               <b :class="['seg-calc', { mal: oficina < -0.005 }]">${{ fmt(oficina) }}</b>
             </div>
@@ -129,7 +151,7 @@
           </button>
 
           <div :class="['seg-total', { mal: oficina < -0.005 }]">
-            <span>A obras <b>${{ fmt(aObras) }}</b> · en la oficina <b>${{ fmt(Math.max(0, oficina)) }}</b></span>
+            <span>A obras <b>${{ fmt(aObras) }}</b><template v-if="aEmpresas > 0"> · a otras empresas <b>${{ fmt(aEmpresas) }}</b></template> · en la oficina <b>${{ fmt(Math.max(0, oficina)) }}</b></span>
             <span v-if="oficina < -0.005">Se pasa por ${{ fmt(-oficina) }}: no puede ser más que el pago.</span>
           </div>
           <button class="btn-action" style="width:100%;" :disabled="guardando || oficina < -0.005" @click="guardarReparto">
@@ -148,19 +170,27 @@ import { useAuthStore } from "../stores/authStore.js";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
+// Las dos solapas: el seguro del personal y las pólizas de caución (las
+// contadoras pidieron el mismo tratamiento para las dos, 01/12/2026).
+const TIPOS = [{ id: "seguros", titulo: "☂️ Seguros del personal" }, { id: "caucion", titulo: "📜 Pólizas de caución" }];
+const tipoValido = (t) => (TIPOS.some((x) => x.id === t) ? t : "seguros");
+// Una parte va a una obra ("o12") o a otra empresa ("c3").
+const claveDe = (x) => (x.cuenta_relacionada_id ? `c${x.cuenta_relacionada_id}` : `o${x.obra_id}`);
 
 export default {
   name: "SegurosView",
-  setup() { return { toast: useToast(), authStore: useAuthStore() }; },
+  setup() { return { toast: useToast(), authStore: useAuthStore(), TIPOS }; },
   data() {
     const hoy = hoyArgentina();
     return {
-      rubros: [], pagos: [], obras: [], cargando: false, guardando: false,
+      tipo: tipoValido(this.$route.query.tipo), pendientesPorTipo: {},
+      rubros: [], pagos: [], obras: [], empresas: [], cargando: false, guardando: false,
       desde: `${hoy.slice(0, 4)}-01-01`, hasta: hoy, rubroAlta: "",
       repartiendo: null, modo: "importe", importes: {}, personas: {}, personasOficina: "", verTodas: false,
     };
   },
   computed: {
+    esCaucion() { return this.tipo === "caucion"; },
     pendientes() { return this.pagos.filter((p) => p.reparto_pendiente); },
     // Lo que lleva cada obra (y la oficina) en el período.
     resumen() {
@@ -172,23 +202,34 @@ export default {
       };
       for (const p of this.pagos) {
         if (p.reparto_pendiente) { sumar("pendiente", "Falta repartir", p.monto); continue; }
-        for (const x of p.partes) sumar(`o${x.obra_id}`, x.obra, x.importe);
+        for (const x of p.partes) {
+          if (x.obra_id) sumar(`o${x.obra_id}`, x.obra, x.importe);
+          else sumar(`c${x.cuenta_relacionada_id}`, `${x.empresa} (nos debe)`, x.importe);
+        }
         if (p.en_oficina > 0.005) sumar("oficina", "Oficina", p.en_oficina);
       }
       return [...m.values()].sort((a, b) => (a.clave === "pendiente") - (b.clave === "pendiente") || b.importe - a.importe);
     },
+    // A dónde puede ir cada parte: las obras y las otras empresas.
+    destinos() {
+      return [
+        ...this.obras.map((o) => ({ clave: `o${o.id}`, obra_id: o.id, nombre: o.nombre, activa: o.activa })),
+        ...this.empresas.map((c) => ({ clave: `c${c.id}`, cuenta_relacionada_id: c.id, nombre: c.nombre, activa: true })),
+      ];
+    },
     // Las obras activas siempre; las terminadas si se piden o si ya tienen parte.
-    obrasVisibles() {
-      const conParte = new Set((this.repartiendo?.partes || []).map((x) => Number(x.obra_id)));
-      return this.obras.filter((o) => o.activa || this.verTodas || conParte.has(o.id));
+    destinosVisibles() {
+      const conParte = new Set((this.repartiendo?.partes || []).map(claveDe));
+      return this.destinos.filter((d) => d.activa || this.verTodas || conParte.has(d.clave));
     },
     hayOtrasObras() { return this.obras.some((o) => !o.activa); },
     totalPersonas() {
-      return this.obras.reduce((s, o) => s + (Number(this.personas[o.id]) || 0), 0) + (Number(this.personasOficina) || 0);
+      return this.destinos.reduce((s, d) => s + (Number(this.personas[d.clave]) || 0), 0) + (Number(this.personasOficina) || 0);
     },
     porPersona() { return this.totalPersonas > 0 && this.repartiendo ? this.repartiendo.monto / this.totalPersonas : 0; },
-    aObras() { return r2(this.obras.reduce((s, o) => s + this.importeDe(o.id), 0)); },
-    oficina() { return this.repartiendo ? r2(this.repartiendo.monto - this.aObras) : 0; },
+    aObras() { return r2(this.destinos.filter((d) => d.obra_id).reduce((s, d) => s + this.importeDe(d.clave), 0)); },
+    aEmpresas() { return r2(this.destinos.filter((d) => d.cuenta_relacionada_id).reduce((s, d) => s + this.importeDe(d.clave), 0)); },
+    oficina() { return this.repartiendo ? r2(this.repartiendo.monto - this.aObras - this.aEmpresas) : 0; },
   },
   methods: {
     formatFecha,
@@ -196,12 +237,16 @@ export default {
     async cargar() {
       this.cargando = true;
       try {
-        const { data } = await api.get("/seguros", { params: { desde: this.desde, hasta: this.hasta } });
+        const { data } = await api.get("/seguros", { params: { tipo: this.tipo, desde: this.desde, hasta: this.hasta } });
         this.rubros = data.rubros || [];
         this.pagos = data.pagos || [];
         this.obras = data.obras || [];
-        // El rubro que más se usa, para el alta.
-        if (!this.rubroAlta && this.rubros.length) this.rubroAlta = [...this.rubros].sort((a, b) => b.usos - a.usos)[0].id;
+        this.empresas = data.empresas || [];
+        this.pendientesPorTipo = data.pendientes_por_tipo || {};
+        // El rubro que más se usa, para el alta (el de esta solapa).
+        if (!this.rubros.some((r) => r.id === this.rubroAlta)) {
+          this.rubroAlta = this.rubros.length ? [...this.rubros].sort((a, b) => b.usos - a.usos)[0].id : "";
+        }
       } catch (e) {
         this.toast.error(e.response?.data?.message || "No se pudieron traer los seguros");
       } finally { this.cargando = false; }
@@ -215,25 +260,32 @@ export default {
         name: "GastosAdmin",
         query: {
           nuevo: 1, rubro_id: this.rubroAlta, forma_pago: "transferencia", reparto_pendiente: 1,
-          descripcion: "Seguro del personal", ...(ultima ? { proveedor: ultima } : {}), volver: this.$route.fullPath,
+          descripcion: this.esCaucion ? "Pólizas de caución" : "Seguro del personal",
+          ...(ultima ? { proveedor: ultima } : {}), volver: this.$route.fullPath,
         },
       });
     },
-    importeDe(obraId) {
-      if (this.modo === "personas") return r2((Number(this.personas[obraId]) || 0) * this.porPersona);
-      return r2(this.importes[obraId]);
+    cambiarTipo(t) {
+      if (t === this.tipo) return;
+      this.$router.replace({ query: { ...this.$route.query, tipo: t } });
+    },
+    importeDe(clave) {
+      if (this.modo === "personas") return r2((Number(this.personas[clave]) || 0) * this.porPersona);
+      return r2(this.importes[clave]);
     },
     abrirReparto(p) {
       this.repartiendo = p;
       this.modo = "importe";
-      this.importes = Object.fromEntries((p.partes || []).map((x) => [x.obra_id, x.importe]));
+      this.importes = Object.fromEntries((p.partes || []).map((x) => [claveDe(x), x.importe]));
       this.personas = {};
       this.personasOficina = "";
       this.verTodas = false;
     },
     async guardarReparto() {
       const p = this.repartiendo;
-      const partes = this.obras.map((o) => ({ obra_id: o.id, importe: this.importeDe(o.id) })).filter((x) => x.importe > 0);
+      const partes = this.destinos
+        .map((d) => ({ ...(d.obra_id ? { obra_id: d.obra_id } : { cuenta_relacionada_id: d.cuenta_relacionada_id }), importe: this.importeDe(d.clave) }))
+        .filter((x) => x.importe > 0);
       if (!partes.length && !confirm("No va nada a ninguna obra: el pago queda entero en la oficina. ¿Seguro?")) return;
       this.guardando = true;
       try {
@@ -247,11 +299,25 @@ export default {
       } finally { this.guardando = false; }
     },
   },
+  watch: {
+    // La solapa vive en la dirección: volver del formulario deja la misma.
+    "$route.query.tipo"(t) {
+      this.tipo = tipoValido(t);
+      this.pagos = [];
+      this.repartiendo = null;
+      this.cargar();
+    },
+  },
   mounted() { this.cargar(); },
 };
 </script>
 
 <style scoped>
+.seg-solapas { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 0; }
+.seg-solapa { padding: 9px 16px; border: none; border-radius: 10px 10px 0 0; background: #eef2f7; color: #334155; font-weight: 600; font-size: 0.9rem; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.seg-solapa.activa { background: var(--color-surface); color: var(--color-accent); box-shadow: 0 -2px 6px rgba(0,0,0,.06); }
+.seg-badge { background: #f59e0b; color: #fff; border-radius: 10px; padding: 0 7px; font-size: 0.75rem; }
+.seg-cab { border-top-left-radius: 0; }
 .seg-cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .ayuda { color: var(--color-text-muted); font-size: 0.9rem; margin: 6px 0 0; max-width: 760px; line-height: 1.5; }
 .seg-alta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -277,6 +343,8 @@ export default {
 .chip { display: inline-flex; gap: 4px; align-items: center; padding: 2px 8px; margin: 2px 4px 2px 0; border-radius: 12px; background: rgba(21, 128, 61, 0.1); color: #166534; font-size: 0.78rem; }
 .chip b { font-variant-numeric: tabular-nums; }
 .chip.ofi { background: rgba(107, 114, 128, 0.12); color: #374151; }
+.chip.emp { background: rgba(37, 99, 235, 0.1); color: #1d4ed8; }
+.seg-renglon.emp { background: rgba(37, 99, 235, 0.05); }
 .chip.pend { background: rgba(180, 83, 9, 0.12); color: #92400e; font-weight: 700; }
 .seg-alerta { display: block; color: #b91c1c; font-size: 0.78rem; font-weight: 600; }
 .acc { white-space: nowrap; }

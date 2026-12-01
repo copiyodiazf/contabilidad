@@ -85,12 +85,16 @@ export function porcionesConRubro(gasto, filas = [], facturas = [], esAdmin = fa
   const monto = Number(gasto.monto ?? gasto.monto_total ?? 0);
   const base = porcionesDeAdmin(gasto, filas).map((p) => ({ ...p, rubro_flujo_id: null, concepto_id: null }));
   if (!rubroDe.size || !(monto > 0)) return base;
-  const directas = base.filter((p) => p.obra_id);
-  const oficinaTotal = base.filter((p) => !p.obra_id).reduce((s, p) => s + p.porcion, 0);
+  const directas = base.filter((p) => p.obra_id || p.cuenta_relacionada_id);
+  const oficinaTotal = base.filter((p) => !p.obra_id && !p.cuenta_relacionada_id).reduce((s, p) => s + p.porcion, 0);
+  // El reparto sin factura (Seguros) es del pago entero: a cada factura le toca
+  // su proporción, para que lo que dejan en la oficina no cuente dos veces.
+  const sinFactura = (filas || []).filter((x) => x.factura_gasto_id == null).reduce((a, x) => a + Number(x.importe), 0);
   const conRubro = [];
   for (const f of rubroDe.values()) {
     const s = f.clase === "nota_credito" ? -1 : 1;
-    const enObras = (filas || []).filter((x) => x.factura_gasto_id === f.id).reduce((a, x) => a + Number(x.importe), 0);
+    const enObras = (filas || []).filter((x) => x.factura_gasto_id === f.id).reduce((a, x) => a + Number(x.importe), 0)
+      + sinFactura * (s * Number(f.monto_total)) / monto;
     const queda = s * Number(f.monto_total) - enObras;
     if (Math.abs(queda) < 0.005) continue;
     conRubro.push({ obra_id: null, cuenta_relacionada_id: null, oficina: true, porcion: queda / monto, rubro_flujo_id: f.rubro_flujo_id, concepto_id: f.concepto_id || null });
@@ -387,7 +391,9 @@ export async function sincronizarReparto({ gastoId, facturas, repartoMultiple, t
  * utils/deudasDeChequesDeTerceros.js): se crea sola, se actualiza con el gasto
  * y se va con él, salvo que ya tenga cobros imputados.
  */
-export async function sincronizarCreditosDelReparto({ gastoId, filas, fecha, descripcion, usuarioId, transaction }) {
+export async function sincronizarCreditosDelReparto({ gastoId = null, gastoAdminId = null, filas, fecha, descripcion, usuarioId, transaction, prefijo = "Comprado por cuenta de" }) {
+  // El dueño: un gasto de obra o, desde Seguros, uno de oficina.
+  const duenio = gastoAdminId ? { gasto_admin_id: gastoAdminId } : { gasto_id: gastoId };
   // Una obligación por empresa, aunque se le haya comprado en varias facturas.
   const porCuenta = new Map();
   for (const f of filas || []) {
@@ -400,7 +406,7 @@ export async function sincronizarCreditosDelReparto({ gastoId, filas, fecha, des
   // las lleva su propio sincronizador. Sin el filtro, guardar el reparto
   // borraba la deuda con la empresa que había pagado el gasto.
   const existentes = await ObligacionRelacionada.findAll({
-    where: { gasto_id: gastoId, cheque_id: { [Op.is]: null }, pago_id: { [Op.is]: null }, sentido: "nos_deben" }, transaction,
+    where: { ...duenio, cheque_id: { [Op.is]: null }, pago_id: { [Op.is]: null }, sentido: "nos_deben" }, transaction,
   });
   const vivas = new Set();
 
@@ -409,8 +415,8 @@ export async function sincronizarCreditosDelReparto({ gastoId, filas, fecha, des
     if (!cuenta) throw new RepartoError("La empresa elegida para una parte del gasto no existe.");
     const datos = {
       cuenta_id: cuentaId, sentido: "nos_deben", fecha, tipo: "dinero", moneda: "ARS", importe,
-      concepto: `Comprado por cuenta de ${cuenta.nombre}: ${descripcion || "gasto"}`.slice(0, 500),
-      gasto_id: gastoId,
+      concepto: `${prefijo} ${cuenta.nombre}: ${descripcion || "gasto"}`.slice(0, 500),
+      ...duenio,
     };
     const previa = existentes.find((o) => Number(o.cuenta_id) === Number(cuentaId));
     if (previa) {
@@ -517,7 +523,14 @@ export async function sincronizarRepartoAdmin({ gastoAdminId, facturas, repartoM
       if (obra) filas.push({ obra_id: obra, factura_gasto_id: f.id, importe: r2(s * p.importe) });
     }
   }
-  if (filas.length) await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId, factura_gasto_id: null }, transaction });
+  if (filas.length) {
+    const directas = await GastoObra.count({ where: { gasto_admin_id: gastoAdminId, factura_gasto_id: null }, transaction });
+    if (directas) {
+      await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId, factura_gasto_id: null }, transaction });
+      // Lo que ese reparto le había dejado a otra empresa se va con él.
+      await sincronizarCreditosDelReparto({ gastoAdminId, filas: [], transaction });
+    }
+  }
   for (const fila of filas) await GastoObra.create({ gasto_admin_id: gastoAdminId, ...fila }, { transaction });
   return filas;
 }
@@ -529,28 +542,43 @@ export async function sincronizarRepartoAdmin({ gastoAdminId, facturas, repartoM
 // que no va a ninguna queda en la oficina (estructura), como en todo gasto de
 // casa central. Las filas no tienen factura (`factura_gasto_id` null).
 
-/** Revisa el reparto de un pago entre obras. Devuelve el problema, o null. */
+// Una parte puede ir también a OTRA EMPRESA (`cuenta_relacionada_id`): en
+// Falube, el seguro de un empleado de MDF va en el mismo pago a Sura (pedido de
+// las contadoras, 01/12/2026). No es costo de Falube: queda como lo que MDF le
+// debe (Deudas y créditos), igual que lo comprado por cuenta de otra empresa en
+// un gasto de obra.
+
+/** Revisa el reparto de un pago entre obras (y otras empresas). Devuelve el problema, o null. */
 export function validarRepartoDirecto(partes, monto) {
   const lista = Array.isArray(partes) ? partes : [];
   const pesos = (n) => `$${Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const vistas = new Set();
   for (const [i, p] of lista.entries()) {
-    const obra = Number(p?.obra_id);
-    if (!(obra > 0)) return `El renglón ${i + 1} no dice a qué obra va.`;
+    const obra = Number(p?.obra_id) || 0, cuenta = Number(p?.cuenta_relacionada_id) || 0;
+    if (!(obra > 0) && !(cuenta > 0)) return `El renglón ${i + 1} no dice a qué obra o empresa va.`;
+    if (obra > 0 && cuenta > 0) return `El renglón ${i + 1} va a una obra o a otra empresa, no a las dos.`;
     if (!(Number(p.importe) > 0)) return `El renglón ${i + 1} necesita un importe mayor a 0.`;
-    if (vistas.has(obra)) return "Hay dos renglones para la misma obra: sumalos en uno solo.";
-    vistas.add(obra);
+    const clave = obra ? `o${obra}` : `c${cuenta}`;
+    if (vistas.has(clave)) return `Hay dos renglones para la misma ${obra ? "obra" : "empresa"}: sumalos en uno solo.`;
+    vistas.add(clave);
   }
   const suma = r2(lista.reduce((s, p) => s + Number(p.importe), 0));
   if (suma > r2(monto) + 0.01) return `El reparto suma ${pesos(suma)} y el pago es de ${pesos(monto)}: sobran ${pesos(suma - r2(monto))}.`;
   return null;
 }
 
-/** Deja guardado el reparto de un pago entre obras (reemplaza el que tenía). */
-export async function guardarRepartoDirecto({ gastoAdminId, partes, transaction }) {
+/**
+ * Deja guardado el reparto de un pago entre obras y otras empresas (reemplaza el
+ * que tenía) y el crédito con cada empresa: lo que pagamos por ella.
+ */
+export async function guardarRepartoDirecto({ gastoAdminId, partes, fecha, descripcion, usuarioId, transaction }) {
   await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId }, transaction });
-  const filas = (partes || []).map((p) => ({ gasto_admin_id: gastoAdminId, obra_id: Number(p.obra_id), importe: r2(p.importe), factura_gasto_id: null }));
+  const filas = (partes || []).map((p) => {
+    const cuenta = Number(p.cuenta_relacionada_id) || null;
+    return { gasto_admin_id: gastoAdminId, obra_id: cuenta ? null : Number(p.obra_id), cuenta_relacionada_id: cuenta, importe: r2(p.importe), factura_gasto_id: null };
+  });
   for (const f of filas) await GastoObra.create(f, { transaction });
+  await sincronizarCreditosDelReparto({ gastoAdminId, filas, fecha, descripcion, usuarioId, transaction, prefijo: "Pagado por cuenta de" });
   return filas;
 }
 
@@ -574,15 +602,21 @@ export async function repartosPorGastoAdmin(ids, transaction) {
 export function porcionesDeAdmin(gasto, filas = []) {
   const monto = Number(gasto.monto ?? gasto.monto_total ?? 0);
   if (!filas || !filas.length || !(monto > 0)) return [{ obra_id: null, cuenta_relacionada_id: null, porcion: 1 }];
-  const porObra = new Map();
-  for (const f of filas) porObra.set(Number(f.obra_id), (porObra.get(Number(f.obra_id)) || 0) + Number(f.importe));
+  // Por destino: una obra, u otra empresa (la parte que pagamos por ella).
+  const porDestino = new Map();
+  for (const f of filas) {
+    const clave = f.cuenta_relacionada_id ? `c${f.cuenta_relacionada_id}` : `o${Number(f.obra_id)}`;
+    const d = porDestino.get(clave) || { obra_id: f.cuenta_relacionada_id ? null : Number(f.obra_id), cuenta_relacionada_id: f.cuenta_relacionada_id || null, importe: 0 };
+    d.importe += Number(f.importe);
+    porDestino.set(clave, d);
+  }
   // Si el reparto suma más que el gasto (se le bajó el monto después de
   // repartirlo), las obras se llevan el gasto entero en la misma proporción:
   // nunca más de lo que se pagó.
-  const sumaFilas = [...porObra.values()].reduce((s, v) => s + v, 0);
+  const sumaFilas = [...porDestino.values()].reduce((s, v) => s + v.importe, 0);
   const base = Math.max(monto, sumaFilas);
-  const directas = [...porObra.entries()].map(([obra_id, importe]) => ({
-    obra_id, cuenta_relacionada_id: null, porcion: Math.min(1, importe / base),
+  const directas = [...porDestino.values()].map((d) => ({
+    obra_id: d.obra_id, cuenta_relacionada_id: d.cuenta_relacionada_id, porcion: Math.min(1, d.importe / base),
   }));
   const asignado = directas.reduce((s, d) => s + d.porcion, 0);
   const estructura = Math.max(0, 1 - asignado);
