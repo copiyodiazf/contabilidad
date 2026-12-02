@@ -139,13 +139,20 @@
     <div class="card" v-if="detalle">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
         <div class="card-title" style="margin:0;">{{ detalle.cuenta.nombre }}</div>
-        <div v-if="authStore.canModify" style="display:flex; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <!-- El estado de cuenta para bajar y mandar: cómo se compone la deuda y
+               cómo se fue pagando (pedido de la contadora de MDF, 02/12/2026). -->
+          <button class="btn-action btn-plano" @click="descargarPdf" :disabled="descargandoPdf" title="Cómo se compone la deuda y cómo se fue pagando">
+            <i class="fas fa-file-pdf"></i> {{ descargandoPdf ? 'Armando el PDF…' : 'Descargar PDF' }}
+          </button>
+          <template v-if="authStore.canModify">
           <button class="btn-action" @click="abrirObligacion()">Registrar deuda o crédito</button>
           <button class="btn-action btn-plano" @click="abrirCancelacion()" :disabled="!conSaldo.length">Registrar devolución o cobro</button>
           <button class="btn-action btn-plano" @click="abrirCompensacion()" :disabled="!puedeCompensar"
             :title="puedeCompensar ? 'Cancelar lo que le debemos contra lo que nos debe, sin plata' : 'Hace falta que le debamos algo y que nos deba algo, en pesos'">
             Compensar
           </button>
+          </template>
         </div>
       </div>
 
@@ -869,7 +876,7 @@ export default {
   setup() { return { authStore: useAuthStore(), toast: useToast() }; },
   data() {
     return {
-      cuentas: [], cuentasSoloIva: [], pendientes: [], intereses: [], detalle: null,
+      cuentas: [], cuentasSoloIva: [], pendientes: [], intereses: [], detalle: null, descargandoPdf: false,
       // El mes que se mira; vacío, todos. Arranca en el actual.
       // Arranca en todos los meses: arrancar en el mes de hoy escondía los
       // préstamos de los meses anteriores y parecía que no estaban.
@@ -1167,6 +1174,25 @@ export default {
       return aFavor ? "pos" : "neg";
     },
     error(err, def) { this.toast.error(err.response?.data?.message || def); },
+    // El estado de cuenta en PDF lo arma el servidor (utils/estadoCuentaPdf.js),
+    // con las mismas cuentas que esta pantalla.
+    async descargarPdf() {
+      if (!this.detalle?.cuenta) return;
+      this.descargandoPdf = true;
+      try {
+        const { data } = await api.get(`/cuentas-relacionadas/${this.detalle.cuenta.id}/pdf`, { responseType: "blob" });
+        const hoy = new Date().toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric" }).split("/").join("-");
+        const url = URL.createObjectURL(data);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Cuenta con ${this.detalle.cuenta.nombre} al ${hoy}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch { this.toast.error("No se pudo armar el PDF de la cuenta"); }
+      finally { this.descargandoPdf = false; }
+    },
 
     async cargar() {
       try {

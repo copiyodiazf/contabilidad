@@ -37,6 +37,7 @@ import {
   saldoDeObligacion, saldosDeCuenta, puedeCancelar, calcularImputacion, ImputacionInvalida,
 } from "../utils/cuentasRelacionadas.js";
 import { buscarDuplicado } from "../utils/cheques.js";
+import { pdfDeCuenta, nombreDelPdf } from "../utils/estadoCuentaPdf.js";
 import { verificarNumeroDeChequera, ChequeraError } from "../utils/chequeras.js";
 import { interesesPendientes, registrarIntereses } from "../utils/interesesPrestamos.js";
 import FacturaOtraEmpresa from "../models/FacturaOtraEmpresa.js";
@@ -349,10 +350,11 @@ router.put("/obligaciones/:oid/interes", authMiddleware, adminUOperador, async (
 });
 
 // ── GET /api/cuentas-relacionadas/:id — el detalle de una cuenta ─────────
-router.get("/:id", authMiddleware, puedeVerCostos, async (req, res) => {
-  try {
-    const cuenta = await CuentaRelacionada.findByPk(req.params.id);
-    if (!cuenta) return res.status(404).json({ message: "Cuenta no encontrada" });
+// El detalle de una cuenta: lo que muestra la pantalla y, con las mismas
+// cuentas, el estado de cuenta en PDF (GET /:id/pdf). null si no existe.
+async function detalleDeCuenta(id) {
+    const cuenta = await CuentaRelacionada.findByPk(id);
+    if (!cuenta) return null;
 
     const obligaciones = await ObligacionRelacionada.findAll({
       where: { cuenta_id: cuenta.id }, include: incluirOrigen, order: [["fecha", "ASC"], ["id", "ASC"]],
@@ -368,7 +370,7 @@ router.get("/:id", authMiddleware, puedeVerCostos, async (req, res) => {
       order: [["fecha", "ASC"], ["id", "ASC"]],
     });
 
-    res.json({
+    return {
       cuenta,
       // Desde cuándo lo que pagó otra empresa entra al flujo en su rubro (la edición lo dice).
       flujo_otra_empresa_desde: PAGADO_POR_OTRA_EMPRESA_DESDE,
@@ -425,10 +427,33 @@ router.get("/:id", authMiddleware, puedeVerCostos, async (req, res) => {
           moneda_diferencia: i.moneda_diferencia,
         })),
       })),
-    });
+    };
+}
+
+router.get("/:id", authMiddleware, puedeVerCostos, async (req, res) => {
+  try {
+    const detalle = await detalleDeCuenta(req.params.id);
+    if (!detalle) return res.status(404).json({ message: "Cuenta no encontrada" });
+    res.json(detalle);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Error al obtener la cuenta" });
+  }
+});
+
+// ── GET /api/cuentas-relacionadas/:id/pdf — el estado de cuenta en PDF ────
+// Cómo se compone la deuda y cómo se fue pagando, para bajarlo y mandarlo
+// (pedido de la contadora de MDF, 02/12/2026). Las mismas cuentas que la pantalla.
+router.get("/:id/pdf", authMiddleware, puedeVerCostos, async (req, res) => {
+  try {
+    const detalle = await detalleDeCuenta(req.params.id);
+    if (!detalle) return res.status(404).json({ message: "Cuenta no encontrada" });
+    const pdf = await pdfDeCuenta(detalle);
+    res.attachment(nombreDelPdf(detalle, hoyArgentina()));
+    res.type("application/pdf").send(pdf);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Error al armar el estado de cuenta" });
   }
 });
 
