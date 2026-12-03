@@ -26,6 +26,15 @@
 //
 //   POST /api/seguros/:id/repartir          { partes: [{ obra_id | cuenta_relacionada_id, importe }] }  (el primer reparto)
 //   PUT  /api/seguros/:id/reparto           { partes }                          (corregirlo: pide motivo)
+//
+// FACTURA POR FACTURA (pedido de las contadoras, 03/12/2026). Las facturas de
+// caución llegan en lote, una por póliza, y cada una es de una obra y de uno de
+// cuatro tipos (utils/polizas.js). Se cargan como las facturas del pago, cada
+// una a su obra (el reparto por factura de siempre, utils/repartoGasto.js), con
+// los datos de su póliza. Con eso la solapa de caución muestra:
+//   - las facturas del período, con su póliza, endoso, vigencia y obra;
+//   - las pólizas: la última factura de cada una dice hasta cuándo está cubierta;
+//   GET  /api/seguros/polizas               → las pólizas conocidas (para completar el próximo lote)
 
 import express from "express";
 import { Op } from "sequelize";
@@ -35,6 +44,10 @@ import GastoObra from "../models/GastoObra.js";
 import RubroFlujo from "../models/RubroFlujo.js";
 import Obra from "../models/Obra.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import FacturaGasto from "../models/FacturaGasto.js";
+import Gasto from "../models/Gasto.js";
+import { NOMBRE_TIPO_POLIZA } from "../utils/polizas.js";
+import { hoyArgentina } from "../utils/fechas.js";
 import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
@@ -95,6 +108,113 @@ function estadoDelReparto(g, filas, obras, cuentas) {
 }
 const nombresDeCuentas = async () => new Map((await CuentaRelacionada.findAll({ attributes: ["id", "nombre"] })).map((c) => [c.id, c.nombre]));
 
+// ── Factura por factura (03/12/2026) ─────────────────────────────────────
+// Las facturas que traen póliza de caución, de un pago de la oficina o de un
+// gasto de obra, con a dónde fue cada una: entera a una obra, partida entre
+// obras, o a la oficina (una oferta de una licitación que todavía no es obra).
+async function facturasConPoliza(nombreObra) {
+  const filas = await FacturaGasto.findAll({
+    where: { poliza_tipo: { [Op.ne]: null } },
+    include: [
+      { model: GastoAdministrativo, as: "gastoAdmin", required: false, attributes: ["id", "fecha", "proveedor", "descripcion"] },
+      { model: Gasto, as: "gasto", required: false, attributes: ["id", "fecha", "proveedor", "descripcion", "obra_id"] },
+    ],
+    order: [["fecha", "DESC"], ["id", "DESC"]],
+  });
+  // Las de un gasto borrado no cuentan (el include no lo trae: está en la papelera).
+  const vivas = filas.filter((f) => f.gastoAdmin || f.gasto);
+  const ids = vivas.map((f) => f.id);
+  const reparto = ids.length ? await GastoObra.findAll({ where: { factura_gasto_id: { [Op.in]: ids } } }) : [];
+  const partesDe = new Map();
+  for (const r of reparto) {
+    if (!r.obra_id) continue;
+    const l = partesDe.get(r.factura_gasto_id) || [];
+    l.push({ obra_id: r.obra_id, obra: nombreObra.get(Number(r.obra_id)) || `Obra ${r.obra_id}`, importe: r2(Math.abs(Number(r.importe))) });
+    partesDe.set(r.factura_gasto_id, l);
+  }
+  return vivas.map((f) => {
+    const signo = f.clase === "nota_credito" ? -1 : 1;
+    const total = r2(Number(f.monto_total));
+    let obras = partesDe.get(f.id) || [];
+    // Un gasto de obra sin reparto: la factura es de la obra del gasto.
+    if (!obras.length && f.gasto?.obra_id && !f.oficina) {
+      obras = [{ obra_id: f.gasto.obra_id, obra: nombreObra.get(Number(f.gasto.obra_id)) || `Obra ${f.gasto.obra_id}`, importe: total }];
+    }
+    const aObras = r2(obras.reduce((s, o) => s + o.importe, 0));
+    const duenio = f.gastoAdmin || f.gasto;
+    return {
+      id: f.id,
+      gasto_admin_id: f.gasto_admin_id, gasto_id: f.gasto_id,
+      fecha: f.fecha || duenio.fecha,
+      clase: f.clase, nro_comprobante: f.nro_comprobante,
+      proveedor: duenio.proveedor || null,
+      monto_total: r2(signo * total),
+      neto_gravado: f.neto_gravado == null ? null : r2(signo * Number(f.neto_gravado)),
+      iva: r2(signo * Number(f.iva || 0)),
+      no_gravado: r2(signo * Number(f.no_gravado || 0)),
+      tipo: f.poliza_tipo, tipo_nombre: NOMBRE_TIPO_POLIZA[f.poliza_tipo] || f.poliza_tipo,
+      numero: f.poliza_numero, endoso: f.poliza_endoso,
+      desde: f.poliza_desde, hasta: f.poliza_hasta,
+      suma_asegurada: f.poliza_suma_asegurada == null ? null : r2(f.poliza_suma_asegurada),
+      obras,
+      en_oficina: r2(Math.max(0, total - aObras)),
+    };
+  });
+}
+
+const sumarDias = (iso, n) => {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const numeroDeEndoso = (e) => (/^\d+$/.test(String(e || "")) ? Number(e) : -1);
+
+// Cada póliza con lo que dice su última factura: de qué obra es, el último
+// endoso y hasta cuándo está cubierta. Una póliza no vence sola: se refactura
+// cada período hasta que se devuelve el original, así que "cubierta hasta" ya
+// pasada quiere decir que falta cargar (o que llegue) la factura siguiente.
+function polizasDe(facturas, hoy = hoyArgentina()) {
+  const grupos = new Map();
+  for (const f of facturas) {
+    const clave = f.numero || `sin-numero-${f.id}`;
+    if (!grupos.has(clave)) grupos.set(clave, []);
+    grupos.get(clave).push(f);
+  }
+  const porVencer = sumarDias(hoy, 30);
+  return [...grupos.values()].map((fs) => {
+    // La última: la de vigencia más larga; a igual vigencia, el endoso más alto.
+    const orden = [...fs].sort((a, b) => String(b.hasta || "").localeCompare(String(a.hasta || ""))
+      || numeroDeEndoso(b.endoso) - numeroDeEndoso(a.endoso) || String(b.fecha).localeCompare(String(a.fecha)) || b.id - a.id);
+    const u = orden[0];
+    const hasta = u.hasta || null;
+    const estado = !hasta ? "sin_vigencia" : hasta < hoy ? "vencida" : hasta <= porVencer ? "por_vencer" : "al_dia";
+    const obra = u.obras[0] || null;
+    return {
+      numero: u.numero, tipo: u.tipo, tipo_nombre: u.tipo_nombre, aseguradora: u.proveedor,
+      obra_id: obra?.obra_id || null, obra: obra?.obra || null, en_oficina: !obra,
+      ultimo_endoso: u.endoso, desde: u.desde, hasta, suma_asegurada: u.suma_asegurada,
+      ultima_factura: { id: u.id, fecha: u.fecha, nro_comprobante: u.nro_comprobante, gasto_admin_id: u.gasto_admin_id, gasto_id: u.gasto_id },
+      facturas: fs.length,
+      facturado: r2(fs.reduce((s, f) => s + f.monto_total, 0)),
+      estado,
+    };
+  }).sort((a, b) => ({ vencida: 0, por_vencer: 1, al_dia: 2, sin_vigencia: 3 }[a.estado] - { vencida: 0, por_vencer: 1, al_dia: 2, sin_vigencia: 3 }[b.estado])
+    || String(a.hasta || "").localeCompare(String(b.hasta || "")) || String(a.obra || "").localeCompare(String(b.obra || "")));
+}
+
+// Las pólizas conocidas, para el próximo lote: al escribir el número en una
+// factura nueva, la pantalla completa el tipo, la obra, la suma asegurada, el
+// endoso siguiente y la vigencia que sigue.
+router.get("/polizas", authMiddleware, puedeVerCostos, async (req, res) => {
+  try {
+    const nombreObra = new Map((await Obra.findAll({ attributes: ["id", "nombre"] })).map((o) => [o.id, o.nombre]));
+    res.json({ polizas: polizasDe(await facturasConPoliza(nombreObra)) });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ message: "Error al traer las pólizas" });
+  }
+});
+
 router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
   try {
     const tipo = TIPOS.includes(req.query.tipo) ? req.query.tipo : "seguros";
@@ -123,7 +243,18 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       ...estadoDelReparto(g, g.reparto, nombreObra, nombreCuenta),
     })).filter((p) => p.tipo);
     const pagos = todos.filter((p) => p.tipo === tipo);
+    // Caución: las facturas con póliza del período y las pólizas (de siempre).
+    let caucion = {};
+    if (tipo === "caucion") {
+      const todas = await facturasConPoliza(nombreObra);
+      const enRango = (f) => !(req.query.desde && req.query.hasta) || (String(f.fecha) >= req.query.desde && String(f.fecha) <= req.query.hasta);
+      const porGasto = new Map();
+      for (const f of todas) if (f.gasto_admin_id) porGasto.set(f.gasto_admin_id, (porGasto.get(f.gasto_admin_id) || 0) + 1);
+      for (const p of pagos) p.facturas_poliza = porGasto.get(p.id) || 0;
+      caucion = { facturas: todas.filter(enRango), polizas: polizasDe(todas) };
+    }
     res.json({
+      ...caucion,
       tipo,
       rubros: rubros[tipo].map((r) => ({ id: r.id, nombre: r.nombre, usos: pagos.filter((p) => p.rubro_flujo_id === r.id).length })),
       pagos,

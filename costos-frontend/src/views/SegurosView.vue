@@ -14,9 +14,10 @@
       <div>
         <div class="card-title" style="margin:0;">{{ esCaucion ? '📜 Pólizas de caución' : '☂️ Seguros del personal' }}</div>
         <p v-if="esCaucion" class="ayuda">
-          La aseguradora cobra juntas las pólizas de varias obras. Registrá el pago <strong>completo</strong>, tal como
-          salió del banco, y después decí cuánto es de cada obra: la caución es costo de la obra que garantiza. Lo que no
-          va a ninguna queda en la oficina. Mientras no se reparte, cuenta como gasto de oficina.
+          Las facturas de la aseguradora llegan en lote, una por póliza. Cargá el lote <strong>factura por factura</strong>:
+          cada una con su póliza (mantenimiento de oferta, ejecución de contrato, anticipo financiero o sustitución de fondo
+          de reparo), el endoso, la vigencia y la obra que garantiza. La caución es costo de esa obra; la oferta de una
+          licitación sin obra queda en la oficina.
         </p>
         <p v-else class="ayuda">
           El seguro del personal se paga todo junto a la aseguradora. Registrá el pago <strong>completo</strong>, tal
@@ -28,8 +29,11 @@
         <select v-if="rubros.length > 1" v-model="rubroAlta" title="Rubro del pago">
           <option v-for="r in rubros" :key="r.id" :value="r.id">{{ r.nombre }}</option>
         </select>
-        <button class="btn-action" :disabled="!rubros.length" @click="registrar">
-          <i class="fas fa-plus"></i> {{ esCaucion ? 'Registrar un pago de pólizas' : 'Registrar un pago de seguro' }}
+        <button v-if="esCaucion" class="btn-action" :disabled="!rubros.length" @click="cargarLote">
+          <i class="fas fa-plus"></i> Cargar un lote de facturas
+        </button>
+        <button v-else class="btn-action" :disabled="!rubros.length" @click="registrar">
+          <i class="fas fa-plus"></i> Registrar un pago de seguro
         </button>
       </div>
     </div>
@@ -49,7 +53,43 @@
           <small class="seg-desc">{{ p.descripcion }}</small>
         </div>
         <b class="seg-num">${{ fmt(p.monto) }}</b>
-        <button v-if="authStore.canModify" class="btn-action seg-btn" @click="abrirReparto(p)">Repartir</button>
+        <template v-if="authStore.canModify">
+          <!-- Caución: lo normal es cargarle las facturas, cada una a su obra. -->
+          <button v-if="esCaucion" class="btn-action seg-btn" @click="cargarFacturasDe(p)">Cargar sus facturas</button>
+          <button :class="['btn-action', 'seg-btn', { 'seg-btn-sec': esCaucion }]" @click="abrirReparto(p)">{{ esCaucion ? 'Repartir por importe' : 'Repartir' }}</button>
+        </template>
+      </div>
+    </div>
+
+    <!-- Las pólizas (03/12/2026): la última factura de cada una dice de qué
+         obra es y hasta cuándo está cubierta. No vencen solas: se refacturan
+         hasta que se devuelve el original. -->
+    <div v-if="esCaucion && polizas.length" class="card">
+      <div class="card-title" style="margin-top:0;">Pólizas <small class="seg-desc" style="display:inline;">({{ polizas.length }})</small></div>
+      <p class="seg-nota" style="margin-top:0;">
+        Cada póliza con su última factura. <b>Vencida</b> quiere decir que la cobertura facturada ya terminó: tiene que
+        llegar (o cargarse) la factura siguiente, o la póliza se devolvió.
+      </p>
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr><th>Póliza</th><th>Tipo</th><th>Obra</th><th>Último endoso</th><th>Cubierta hasta</th><th class="num">Suma asegurada</th><th class="num">Facturado</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in polizas" :key="p.numero">
+              <td><strong>{{ p.numero || 'Sin número' }}</strong><small class="seg-desc">{{ p.aseguradora || '' }}</small></td>
+              <td>{{ p.tipo_nombre }}</td>
+              <td>{{ p.obra || '🏢 Oficina' }}</td>
+              <td>{{ p.ultimo_endoso || '—' }}<small class="seg-desc">{{ p.facturas }} factura{{ p.facturas === 1 ? '' : 's' }}</small></td>
+              <td>
+                <span :class="['chip', 'vig-' + p.estado]">{{ p.hasta ? formatFecha(p.hasta) : 'sin vigencia' }}</span>
+                <small class="seg-desc">{{ TEXTO_ESTADO[p.estado] }}</small>
+              </td>
+              <td class="num">{{ p.suma_asegurada != null ? '$' + fmt(p.suma_asegurada) : '—' }}</td>
+              <td class="num">${{ fmt(p.facturado) }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -58,6 +98,23 @@
       <div class="seg-filtros">
         <div class="form-group"><label>Desde</label><input type="date" v-model="desde" @change="cargar" /></div>
         <div class="form-group"><label>Hasta</label><input type="date" v-model="hasta" @change="cargar" /></div>
+        <template v-if="esCaucion">
+          <div class="form-group">
+            <label>Obra</label>
+            <select v-model="filtroObra">
+              <option value="">Todas</option>
+              <option value="oficina">🏢 Oficina</option>
+              <option v-for="o in obrasConFacturas" :key="o.id" :value="String(o.id)">{{ o.nombre }}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Tipo de póliza</label>
+            <select v-model="filtroTipo">
+              <option value="">Todos</option>
+              <option v-for="t in TIPOS_POLIZA" :key="t.valor" :value="t.valor">{{ t.texto }}</option>
+            </select>
+          </div>
+        </template>
       </div>
       <div v-if="cargando" class="vacio">Cargando...</div>
       <template v-else>
@@ -67,6 +124,41 @@
             <span class="l">{{ x.nombre }}</span>
           </div>
         </div>
+
+        <!-- Caución: las facturas del período, cada una con su póliza y su obra. -->
+        <template v-if="esCaucion">
+          <div class="card-title seg-sub">Facturas de pólizas <small class="seg-desc" style="display:inline;">({{ facturasFiltradas.length }})</small></div>
+          <div v-if="!facturasFiltradas.length" class="vacio">
+            No hay facturas de pólizas cargadas en estas fechas{{ filtroObra || filtroTipo ? ' con ese filtro' : '' }}.
+          </div>
+          <div v-else class="table-wrapper">
+            <table>
+              <thead>
+                <tr><th>Fecha</th><th>Factura</th><th>Póliza / endoso</th><th>Tipo</th><th>Obra</th><th>Vigencia</th><th class="num">Suma asegurada</th><th class="num">Total</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="f in facturasFiltradas" :key="f.id" :class="{ 'seg-nc': f.clase === 'nota_credito' }">
+                  <td>{{ formatFecha(f.fecha) }}</td>
+                  <td>{{ f.clase === 'nota_credito' ? 'NC ' : '' }}{{ f.nro_comprobante || '—' }}<small class="seg-desc">{{ f.proveedor || '' }}</small></td>
+                  <td><strong>{{ f.numero || '—' }}</strong><small class="seg-desc">endoso {{ f.endoso || '—' }}</small></td>
+                  <td>{{ f.tipo_nombre }}</td>
+                  <td>
+                    <template v-if="f.obras.length">{{ f.obras.map((o) => o.obra).join(', ') }}</template>
+                    <template v-else>🏢 Oficina</template>
+                  </td>
+                  <td class="nowrap">{{ f.desde ? formatFecha(f.desde) : '—' }} al {{ f.hasta ? formatFecha(f.hasta) : '—' }}</td>
+                  <td class="num">{{ f.suma_asegurada != null ? '$' + fmt(f.suma_asegurada) : '—' }}</td>
+                  <td class="num">${{ fmt(f.monto_total) }}<small class="seg-desc">IVA ${{ fmt(f.iva) }}</small></td>
+                  <td class="acc">
+                    <router-link v-if="f.gasto_admin_id && authStore.canModify" :to="{ name: 'GastosAdmin', query: { editar: f.gasto_admin_id, volver: $route.fullPath } }" class="btn-sm" title="Ver o corregir el lote"><i class="fas fa-receipt"></i></router-link>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card-title seg-sub">Pagos a la aseguradora</div>
+        </template>
+
         <div v-if="!pagos.length" class="vacio">No hay pagos de {{ esCaucion ? 'pólizas' : 'seguros' }} en estas fechas.</div>
         <div v-else class="table-wrapper">
           <table>
@@ -89,7 +181,8 @@
                     <span v-if="p.en_oficina > 0.005" class="chip ofi">🏢 Oficina <b>${{ fmt(p.en_oficina) }}</b></span>
                   </template>
                   <small v-if="p.se_pasa" class="seg-alerta">El reparto suma más que el pago: corregilo.</small>
-                  <small v-if="p.por_factura" class="seg-desc">Repartido por factura: se cambia desde el gasto.</small>
+                  <small v-if="p.facturas_poliza" class="seg-desc">{{ p.facturas_poliza }} factura{{ p.facturas_poliza === 1 ? '' : 's' }} de pólizas: cada una va a su obra (se cambia desde el gasto).</small>
+                  <small v-else-if="p.por_factura" class="seg-desc">Repartido por factura: se cambia desde el gasto.</small>
                 </td>
                 <td class="acc">
                   <template v-if="authStore.canModify">
@@ -168,8 +261,16 @@ import api from "../config/axios.Config.js";
 import { useToast } from "vue-toastification";
 import { useAuthStore } from "../stores/authStore.js";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
+import { TIPOS_POLIZA } from "../utils/polizas.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
+// Hasta cuándo está cubierta cada póliza (routes/seguros.js → polizasDe).
+const TEXTO_ESTADO = {
+  vencida: "Vencida: falta la factura siguiente (o se devolvió)",
+  por_vencer: "Vence en menos de 30 días",
+  al_dia: "Al día",
+  sin_vigencia: "La factura no dice la vigencia",
+};
 // Las dos solapas: el seguro del personal y las pólizas de caución (las
 // contadoras pidieron el mismo tratamiento para las dos, 01/12/2026).
 const TIPOS = [{ id: "seguros", titulo: "☂️ Seguros del personal" }, { id: "caucion", titulo: "📜 Pólizas de caución" }];
@@ -179,7 +280,7 @@ const claveDe = (x) => (x.cuenta_relacionada_id ? `c${x.cuenta_relacionada_id}` 
 
 export default {
   name: "SegurosView",
-  setup() { return { toast: useToast(), authStore: useAuthStore(), TIPOS }; },
+  setup() { return { toast: useToast(), authStore: useAuthStore(), TIPOS, TIPOS_POLIZA, TEXTO_ESTADO }; },
   data() {
     const hoy = hoyArgentina();
     return {
@@ -187,11 +288,26 @@ export default {
       rubros: [], pagos: [], obras: [], empresas: [], cargando: false, guardando: false,
       desde: `${hoy.slice(0, 4)}-01-01`, hasta: hoy, rubroAlta: "",
       repartiendo: null, modo: "importe", importes: {}, personas: {}, personasOficina: "", verTodas: false,
+      // Caución (03/12/2026): las facturas del período y las pólizas.
+      facturas: [], polizas: [], filtroObra: "", filtroTipo: "",
     };
   },
   computed: {
     esCaucion() { return this.tipo === "caucion"; },
     pendientes() { return this.pagos.filter((p) => p.reparto_pendiente); },
+    facturasFiltradas() {
+      return this.facturas.filter((f) => {
+        if (this.filtroTipo && f.tipo !== this.filtroTipo) return false;
+        if (this.filtroObra === "oficina") return !f.obras.length;
+        if (this.filtroObra) return f.obras.some((o) => String(o.obra_id) === this.filtroObra);
+        return true;
+      });
+    },
+    obrasConFacturas() {
+      const m = new Map();
+      for (const f of this.facturas) for (const o of f.obras) m.set(o.obra_id, { id: o.obra_id, nombre: o.obra });
+      return [...m.values()].sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
+    },
     // Lo que lleva cada obra (y la oficina) en el período.
     resumen() {
       const m = new Map();
@@ -200,7 +316,16 @@ export default {
         x.importe = r2(x.importe + importe);
         m.set(clave, x);
       };
+      // Caución: lo dicen las facturas (con los filtros); los pagos sin
+      // facturas de pólizas, por su reparto.
+      if (this.esCaucion) {
+        for (const f of this.facturasFiltradas) {
+          for (const o of f.obras) sumar(`o${o.obra_id}`, o.obra, (f.clase === "nota_credito" ? -1 : 1) * o.importe);
+          if (f.en_oficina > 0.005) sumar("oficina", "Oficina", (f.clase === "nota_credito" ? -1 : 1) * f.en_oficina);
+        }
+      }
       for (const p of this.pagos) {
+        if (this.esCaucion && (p.facturas_poliza || this.filtroObra || this.filtroTipo)) continue;
         if (p.reparto_pendiente) { sumar("pendiente", "Falta repartir", p.monto); continue; }
         for (const x of p.partes) {
           if (x.obra_id) sumar(`o${x.obra_id}`, x.obra, x.importe);
@@ -242,6 +367,8 @@ export default {
         this.pagos = data.pagos || [];
         this.obras = data.obras || [];
         this.empresas = data.empresas || [];
+        this.facturas = data.facturas || [];
+        this.polizas = data.polizas || [];
         this.pendientesPorTipo = data.pendientes_por_tipo || {};
         // El rubro que más se usa, para el alta (el de esta solapa).
         if (!this.rubros.some((r) => r.id === this.rubroAlta)) {
@@ -264,6 +391,22 @@ export default {
           ...(ultima ? { proveedor: ultima } : {}), volver: this.$route.fullPath,
         },
       });
+    },
+    // Un lote de facturas de caución (03/12/2026): se carga con el formulario de
+    // la oficina, cada factura con su póliza y su obra, y vuelve acá.
+    cargarLote() {
+      const ultima = this.pagos.find((p) => p.proveedor)?.proveedor;
+      this.$router.push({
+        name: "GastosAdmin",
+        query: {
+          nuevo: 1, rubro_id: this.rubroAlta, forma_pago: "transferencia", caucion: 1,
+          descripcion: "Pólizas de caución", ...(ultima ? { proveedor: ultima } : {}), volver: this.$route.fullPath,
+        },
+      });
+    },
+    // Un pago que quedó para repartir: se le cargan las facturas, cada una a su obra.
+    cargarFacturasDe(p) {
+      this.$router.push({ name: "GastosAdmin", query: { editar: p.id, caucion: 1, volver: this.$route.fullPath } });
     },
     cambiarTipo(t) {
       if (t === this.tipo) return;
@@ -304,6 +447,10 @@ export default {
     "$route.query.tipo"(t) {
       this.tipo = tipoValido(t);
       this.pagos = [];
+      this.facturas = [];
+      this.polizas = [];
+      this.filtroObra = "";
+      this.filtroTipo = "";
       this.repartiendo = null;
       this.cargar();
     },
@@ -346,6 +493,15 @@ export default {
 .chip.emp { background: rgba(37, 99, 235, 0.1); color: #1d4ed8; }
 .seg-renglon.emp { background: rgba(37, 99, 235, 0.05); }
 .chip.pend { background: rgba(180, 83, 9, 0.12); color: #92400e; font-weight: 700; }
+/* Hasta cuándo está cubierta cada póliza (03/12/2026). */
+.chip.vig-vencida { background: rgba(220, 38, 38, 0.12); color: #b91c1c; font-weight: 700; }
+.chip.vig-por_vencer { background: rgba(180, 83, 9, 0.14); color: #92400e; font-weight: 700; }
+.chip.vig-al_dia { background: rgba(21, 128, 61, 0.1); color: #166534; }
+.chip.vig-sin_vigencia { background: rgba(107, 114, 128, 0.12); color: #374151; }
+.seg-sub { margin: 18px 0 8px; font-size: 0.95rem; }
+.seg-btn-sec { background: #64748b; }
+.seg-nc td { color: #b91c1c; }
+.nowrap { white-space: nowrap; }
 .seg-alerta { display: block; color: #b91c1c; font-size: 0.78rem; font-weight: 600; }
 .acc { white-space: nowrap; }
 .acc .btn-sm { border: none; background: #eef2f7; border-radius: 6px; padding: 4px 9px; cursor: pointer; margin-right: 4px; text-decoration: none; font-size: 0.8rem; color: #334155; }

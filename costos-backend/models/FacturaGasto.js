@@ -55,6 +55,17 @@ const FacturaGasto = sequelize.define(
     rubro_flujo_id: { type: DataTypes.INTEGER, allowNull: true },
     concepto_id: { type: DataTypes.INTEGER, allowNull: true },
 
+    // La póliza de caución que factura (solo en las facturas de la aseguradora).
+    // Llegan en lote, una por póliza, y cada una va a la obra que garantiza
+    // (pedido de las contadoras, 03/12/2026). Ver utils/polizas.js.
+    poliza_tipo: { type: DataTypes.STRING(30), allowNull: true }, // TIPOS_POLIZA
+    poliza_numero: { type: DataTypes.STRING(40), allowNull: true },
+    poliza_endoso: { type: DataTypes.STRING(20), allowNull: true },
+    // El período que cubre esta factura ("Período 22/11/2026 al 22/02/2027").
+    poliza_desde: { type: DataTypes.DATEONLY, allowNull: true },
+    poliza_hasta: { type: DataTypes.DATEONLY, allowNull: true },
+    poliza_suma_asegurada: { type: DataTypes.DECIMAL(15, 2), allowNull: true },
+
     orden: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   },
   { tableName: "facturas_gasto", freezeTableName: true, timestamps: true }

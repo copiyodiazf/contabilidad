@@ -26,7 +26,7 @@ import { tramosDeCosto, pagosPosterioresPorGasto } from "../utils/costoMensual.j
 import FacturaGasto from "../models/FacturaGasto.js";
 import {
   parsearFacturas, facturasValidas, desglosarFacturas, resumenDeFacturas,
-  sincronizarFacturas, MAX_FACTURAS,
+  sincronizarFacturas, MAX_FACTURAS, problemaDePolizas,
 } from "../utils/facturasGasto.js";
 import {
   parsearCheques, chequesValidos, sincronizarCheques, responderSiDuplicado,
@@ -588,6 +588,8 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
     // notas de crédito) y el IVA sale de cada uno.
     const enviadas = parsearFacturas(req.body.facturas);
     const facturasData = enviadas && enviadas.length ? enviadas : null;
+    const problemaPoliza = problemaDePolizas(facturasData);
+    if (problemaPoliza) return res.status(400).json({ message: problemaPoliza });
     if (facturasData && !facturasValidas(facturasData)) {
       return res.status(400).json({
         message: `Cada factura necesita un importe mayor a 0, y el tipo y la alícuota válidos (hasta ${MAX_FACTURAS}).`,
@@ -859,6 +861,8 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
     const vieneFacturas = req.body.facturas !== undefined;
     const enviadas = vieneFacturas ? (parsearFacturas(req.body.facturas) || []) : null;
     const facturasData = enviadas && enviadas.length ? enviadas : null;
+    const problemaPoliza = problemaDePolizas(facturasData);
+    if (problemaPoliza) return res.status(400).json({ message: problemaPoliza });
     if (facturasData && !facturasValidas(facturasData)) {
       return res.status(400).json({
         message: `Cada factura necesita un importe mayor a 0, y el tipo y la alícuota válidos (hasta ${MAX_FACTURAS}).`,
@@ -876,6 +880,9 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
       if (problemaReparto) return res.status(400).json({ message: problemaReparto });
     }
     datos.reparto_multiple = repartoMultiple;
+    // Un pago que estaba para repartir (Seguros y pólizas) y ahora tiene sus
+    // facturas, cada una con su destino: ya está repartido, por factura.
+    if (repartoMultiple && facturasData && gasto.reparto_pendiente) datos.reparto_pendiente = false;
     // El rubro propio de cada factura de la oficina.
     try {
       await clasificarFacturas(facturasData, { vaALaOficina: (f) => !repartoMultiple || facturaVaALaOficinaAdmin(f) });

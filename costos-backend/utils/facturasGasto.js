@@ -8,11 +8,14 @@
 import FacturaGasto from "../models/FacturaGasto.js";
 import { desglosar, TIPOS_COMPROBANTE, ALICUOTAS_IVA } from "./iva.js";
 import { esFecha, esMonto, enLista } from "./validacion.js";
+import { problemaDePoliza, camposDePoliza, POLIZA_CAMPOS } from "./polizas.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 const vacio = (v) => v === "" || v === null || v === undefined;
 
-export const MAX_FACTURAS = 20;
+// 50: un lote de facturas de caución trae una por póliza vigente, y cada
+// certificado con fondo de reparo sustituido suma una (antes eran 20).
+export const MAX_FACTURAS = 50;
 
 // La nota de débito suma al gasto; la de crédito resta.
 export const CLASES_COMPROBANTE = ["factura", "nota_debito", "nota_credito"];
@@ -44,9 +47,20 @@ export function facturasValidas(lista) {
       (vacio(f.alicuota_iva) || ALICUOTAS_IVA.includes(Number(f.alicuota_iva))) &&
       // Lo que no lleva IVA no puede ser negativo ni mayor que la factura.
       (vacio(f.no_gravado) || (Number(f.no_gravado) >= 0 && Number(f.no_gravado) <= Math.abs(Number(f.monto_total)))) &&
-      (vacio(f.fecha) || esFecha(f.fecha))
+      (vacio(f.fecha) || esFecha(f.fecha)) &&
+      // La póliza de caución, si la factura la trae (utils/polizas.js).
+      !problemaDePoliza(f)
     )
   );
+}
+
+// El primer problema con la póliza de alguna factura, para decirlo tal cual.
+export function problemaDePolizas(lista) {
+  for (const [i, f] of (lista || []).entries()) {
+    const p = problemaDePoliza(f);
+    if (p) return `En ${f?.nro_comprobante ? `la factura N° ${f.nro_comprobante}` : `la factura ${i + 1}`}: ${p}.`;
+  }
+  return null;
 }
 
 // Cada factura con su neto e IVA calculados. `fechaGasto` es la que vale
@@ -72,6 +86,10 @@ export function desglosarFacturas(lista, fechaGasto = null) {
       // El rubro de lo que deja en la oficina (ya validado: clasificarFacturas).
       rubro_flujo_id: vacio(f.rubro_flujo_id) ? null : Number(f.rubro_flujo_id),
       concepto_id: vacio(f.concepto_id) ? null : Number(f.concepto_id),
+      // La póliza de caución (tipo, número, endoso, vigencia, suma asegurada).
+      // Solo si la pantalla la mandó: una que no habla de pólizas (la de los
+      // gastos de obra, un importador) deja la que la factura tenía.
+      ...(POLIZA_CAMPOS.some((k) => f[k] !== undefined) ? camposDePoliza(f) : {}),
       orden: i,
     };
   });
