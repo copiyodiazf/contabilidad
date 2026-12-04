@@ -16,8 +16,8 @@
         <p v-if="esCaucion" class="ayuda">
           Las facturas de la aseguradora llegan en lote, una por póliza. Cargá el lote <strong>factura por factura</strong>:
           cada una con su póliza (mantenimiento de oferta, ejecución de contrato, anticipo financiero o sustitución de fondo
-          de reparo), el endoso, la vigencia y la obra que garantiza. La caución es costo de esa obra; la oferta de una
-          licitación sin obra queda en la oficina.
+          de reparo), el endoso, la vigencia y la obra que garantiza. <strong>En un mismo lote puede haber facturas de varias
+          obras y de distintos tipos.</strong> La caución es costo de su obra; la oferta de una licitación sin obra queda en la oficina.
         </p>
         <p v-else class="ayuda">
           El seguro del personal se paga todo junto a la aseguradora. Registrá el pago <strong>completo</strong>, tal

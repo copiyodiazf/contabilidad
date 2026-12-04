@@ -139,8 +139,8 @@
           </p>
           <!-- Desde Seguros y pólizas → Pólizas de caución (03/12/2026). -->
           <p v-if="esCaucion" class="aviso-seguro">
-            Cargá <b>cada factura del lote</b>: su número, la póliza (tipo, número, endoso, vigencia y suma asegurada) y a
-            qué obra va. Al escribir una póliza que ya se facturó, se completa sola con lo de la vez anterior. El gasto vale
+            Cargá <b>cada factura del lote</b> con su póliza. <b>Cada una elige su obra y su tipo de póliza</b>: en un mismo
+            lote puede haber de varias obras y de los cuatro tipos. Al escribir una póliza que ya se facturó, se completa sola con lo de la vez anterior. El gasto vale
             la suma de las facturas; el pago se carga abajo, como siempre.
           </p>
           <!-- Rubro y concepto (la lista la editan las contadoras) -->
@@ -312,6 +312,26 @@
 
             <div v-for="(f, i) in form.facturas" :key="i"
                  :class="['factura-row', { 'nota-credito': f.clase === 'nota_credito', 'nota-debito': f.clase === 'nota_debito' }]">
+              <!-- En un lote de caución cada factura es de su obra y de su tipo: va
+                   adelante y numerada, para que no parezca una sola obra por lote. -->
+              <div v-if="esCaucion" class="lote-cab">
+                <b>Factura {{ i + 1 }} de {{ form.facturas.length }}</b>
+                <div class="form-group" style="margin:0; flex:1 0 220px;" v-if="!f.repartida">
+                  <label>Obra de esta factura *</label>
+                  <select v-model="f.destino" :class="{ 'falta-elegir': !f.destino }">
+                    <option value="">Elegí la obra</option>
+                    <option v-for="o in obrasParaPoliza" :key="o.id" :value="o.id">🧱 {{ o.nombre }}{{ o.activa === false ? ' (terminada)' : '' }}</option>
+                    <option value="oficina">🏢 Oficina (oferta de una licitación sin obra cargada)</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0; flex:1 0 210px;">
+                  <label>Tipo de póliza *</label>
+                  <select v-model="f.poliza_tipo" :class="{ 'falta-elegir': !f.poliza_tipo }">
+                    <option value="">Elegí el tipo</option>
+                    <option v-for="t in TIPOS_POLIZA" :key="t.valor" :value="t.valor">{{ t.texto }}</option>
+                  </select>
+                </div>
+              </div>
               <div class="form-group" style="margin:0; flex:1 0 140px;">
                 <label>Comprobante</label>
                 <select v-model="f.clase">
@@ -356,13 +376,6 @@
               <!-- La póliza de caución que factura (03/12/2026): tipo, número,
                    endoso, vigencia y suma asegurada. Una póliza conocida se completa sola. -->
               <div v-if="esCaucion" class="poliza-box">
-                <div class="form-group" style="margin:0; flex:1 0 210px;">
-                  <label>Tipo de póliza *</label>
-                  <select v-model="f.poliza_tipo">
-                    <option value="">Elegí el tipo</option>
-                    <option v-for="t in TIPOS_POLIZA" :key="t.valor" :value="t.valor">{{ t.texto }}</option>
-                  </select>
-                </div>
                 <div class="form-group" style="margin:0; flex:1 0 140px;">
                   <label>Póliza N° *</label>
                   <input type="text" v-model="f.poliza_numero" list="polizas-conocidas" placeholder="971060" @change="completarPoliza(f)" />
@@ -389,11 +402,11 @@
                 </small>
               </div>
               <template v-if="form.reparto_multiple">
-                <div class="form-group" style="margin:0; flex:1 0 220px;" v-if="!f.repartida">
-                  <label>{{ esCaucion ? 'Obra de la póliza *' : '¿A dónde va?' }}</label>
+                <div class="form-group" style="margin:0; flex:1 0 220px;" v-if="!f.repartida && !esCaucion">
+                  <label>¿A dónde va?</label>
                   <select v-model="f.destino">
-                    <option value="">{{ esCaucion ? '🏢 Oficina (oferta de una licitación sin obra cargada)' : '🏢 Casa central / oficina (se prorratea)' }}</option>
-                    <option v-for="o in (esCaucion ? obrasParaPoliza : obrasActivas)" :key="o.id" :value="o.id">🧱 {{ o.nombre }}{{ o.activa === false ? ' (terminada)' : '' }}</option>
+                    <option value="">🏢 Casa central / oficina (se prorratea)</option>
+                    <option v-for="o in obrasActivas" :key="o.id" :value="o.id">🧱 {{ o.nombre }}</option>
                   </select>
                 </div>
                 <!-- Una póliza es de una obra: en caución no se parte (salvo una que ya venía partida). -->
@@ -457,8 +470,8 @@
               <i class="fas fa-plus"></i> Agregar otra factura del lote
             </button>
             <div v-if="esCaucion && form.facturas.length > 1" class="poliza-resumen">
-              {{ form.facturas.length }} facturas ·
-              <template v-for="(r, k) in resumenLote" :key="r.nombre">{{ k ? ' · ' : '' }}{{ r.nombre }} ${{ fmtIva(r.importe) }}</template>
+              <b>Este lote:</b> {{ form.facturas.length }} facturas.
+              <span v-for="r in resumenLote" :key="r.nombre" class="lote-obra">{{ r.nombre }} <b>${{ fmtIva(r.importe) }}</b> <small>{{ r.tipos.join(', ') }}</small></span>
             </div>
             <div v-if="form.facturas.length" style="text-align:right; font-weight:800; color:var(--color-accent); margin-top:8px;">
               <template v-if="composicion.hayNotas">
@@ -944,12 +957,20 @@ export default {
     // Cuánto del lote va a cada obra (y a la oficina), mientras se carga.
     resumenLote() {
       const m = new Map();
+      const sumar = (destino, importe, tipo) => {
+        const obra = destino && destino !== "oficina" ? this.obras.find((o) => o.id === Number(destino)) : null;
+        const nombre = obra ? obra.nombre : destino === "oficina" ? "Oficina" : "Sin elegir la obra";
+        const x = m.get(nombre) || { nombre, importe: 0, tipos: [] };
+        x.importe += importe;
+        const t = nombreTipoPoliza(tipo);
+        if (t && !x.tipos.includes(t)) x.tipos.push(t);
+        m.set(nombre, x);
+      };
       for (const f of this.form.facturas || []) {
-        const obra = f.destino ? this.obras.find((o) => o.id === Number(f.destino)) : null;
-        const nombre = obra ? obra.nombre : "Oficina";
-        m.set(nombre, (m.get(nombre) || 0) + this.signo(f) * Number(f.monto_total || 0));
+        if (f.repartida) for (const pt of f.partes || []) sumar(pt.destino || "oficina", this.signo(f) * Number(pt.importe || 0), f.poliza_tipo);
+        else sumar(f.destino, this.signo(f) * Number(f.monto_total || 0), f.poliza_tipo);
       }
-      return [...m.entries()].map(([nombre, importe]) => ({ nombre, importe })).sort((a, b) => b.importe - a.importe);
+      return [...m.values()].sort((a, b) => b.importe - a.importe);
     },
     // Quién pagó el gasto: la empresa, un socio o una de las otras empresas.
     // Un solo desplegable para tres campos (pagado_por_socio_id / pagado_por_cuenta_id / pagado_por_caja_id).
@@ -1343,6 +1364,7 @@ export default {
     // En casa central lo que no va a una obra queda en la oficina.
     facturaALaOficina(f) {
       if (!this.form.reparto_multiple) return false;
+      if (this.esCaucion && !f.repartida) return f.destino === "oficina";
       return f.repartida ? (f.partes || []).some((pt) => !pt.destino) : !f.destino;
     },
     rubroDeFactura(f) { return this.catalogo.find((r) => r.id === Number(f.rubro_flujo_id)) || null; },
@@ -1370,7 +1392,11 @@ export default {
       if (!this.modalAgregar) return;
       this.cargarPolizasConocidas();
       if (!this.form.reparto_multiple) this.form.reparto_multiple = true;
-      for (const f of this.form.facturas) for (const [k, val] of Object.entries(polizaVacia())) if (f[k] === undefined) f[k] = val;
+      for (const f of this.form.facturas) {
+        for (const [k, val] of Object.entries(polizaVacia())) if (f[k] === undefined) f[k] = val;
+        // Una ya guardada sin obra está en la oficina: se muestra así, no como "sin elegir".
+        if (f.id && !f.destino && !f.repartida) f.destino = "oficina";
+      }
       // Un lote nuevo, o un pago que vino de Seguros a que le carguen sus facturas.
       if ((!this.editando || this.form.caucion) && !this.form.facturas.length) this.agregarFacturaDePoliza();
     },
@@ -1392,7 +1418,7 @@ export default {
       const p = this.polizaConocida(f);
       if (!p) return;
       if (!f.poliza_tipo) f.poliza_tipo = p.tipo || "";
-      if (!f.destino && p.obra_id && !f.repartida) f.destino = p.obra_id;
+      if (!f.destino && !f.repartida) f.destino = p.obra_id || (p.en_oficina ? "oficina" : "");
       if (f.poliza_suma_asegurada === "" || f.poliza_suma_asegurada == null) f.poliza_suma_asegurada = p.suma_asegurada ?? "";
       if (!f.poliza_endoso) f.poliza_endoso = endosoSiguiente(p.ultimo_endoso);
       if (!f.poliza_desde && !f.poliza_hasta) {
@@ -1410,6 +1436,7 @@ export default {
       if (!this.form.facturas.length) return "Cargá las facturas del lote: una por póliza.";
       for (const [i, f] of this.form.facturas.entries()) {
         const rotulo = f.nro_comprobante ? `La factura N° ${f.nro_comprobante}` : `La factura ${i + 1}`;
+        if (!f.repartida && !f.destino) return `${rotulo}: elegí la obra (o la oficina, si es la oferta de una licitación sin obra).`;
         if (!f.poliza_tipo) return `${rotulo}: elegí el tipo de póliza.`;
         if (!String(f.poliza_numero || "").trim()) return `${rotulo}: falta el número de póliza.`;
         if (f.poliza_desde && f.poliza_hasta && f.poliza_hasta < f.poliza_desde) return `${rotulo}: la vigencia termina antes de empezar.`;
@@ -1564,7 +1591,7 @@ export default {
         // Casa central es "sin obra": lo que no va a una obra se prorratea.
         return repartida
           ? { ...resto, partes: (partes || []).map((pt) => ({ obra_id: pt.destino || null, importe: this.aPesos(pt.importe) })) }
-          : { ...resto, obra_id: destino || null };
+          : { ...resto, obra_id: destino === "oficina" ? null : (destino || null) };
       })));
       fd.append("forma_pago", this.form.forma_pago);
       fd.append("periodo", this.form.periodo || "");
@@ -1725,7 +1752,12 @@ export default {
 /* La póliza de una factura de caución (03/12/2026). */
 .poliza-box { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 8px 10px; padding: 8px 10px; border-radius: 8px; background: rgba(124, 58, 237, 0.06); border: 1px dashed rgba(124, 58, 237, 0.35); }
 .poliza-conocida { flex: 1 0 100%; font-size: 0.78rem; color: #6d28d9; }
-.poliza-resumen { margin-top: 8px; font-size: 0.82rem; color: var(--color-text-muted); }
+.poliza-resumen { margin-top: 8px; font-size: 0.84rem; color: var(--color-text); }
+.lote-cab { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; padding-bottom: 8px; border-bottom: 1px solid rgba(124, 58, 237, 0.25); }
+.lote-cab > b { flex: 1 0 100%; color: #6d28d9; font-size: 0.92rem; }
+.falta-elegir { border-color: #d97706 !important; }
+.lote-obra { display: block; padding: 2px 0 0 10px; }
+.lote-obra small { color: var(--color-text-muted); }
 .a-favor { display: block; font-size: 0.74rem; color: #1d4ed8; font-weight: 600; }
 .usar-emitido { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 12px; font-size: 0.85rem; }
 .usar-emitido select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; max-width: 100%; }
