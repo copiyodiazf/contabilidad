@@ -14,9 +14,9 @@ import { desglosar, discriminaIva, TIPOS_COMPROBANTE, ALICUOTAS_IVA } from "../u
 import { anotarProveedor } from "../utils/listadoProveedores.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { ajustarPagosDeChequesDe } from "../utils/pagosDeCheques.js";
-import { completarChequesVinculados, gruposDe, recalcularSobrantes } from "../utils/chequesSinGasto.js";
+import { completarChequesVinculados } from "../utils/chequesSinGasto.js";
 import { claveProveedor, excesoSobre, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
-import { quitarPagosDeGasto } from "../utils/pagosDeGastoBorrado.js";
+import { borrarGastoAdmin } from "../utils/borrarGastoAdmin.js";
 import {
   saldosDe, calcularSaldo, pagarAlRegistrar, ajustarPagoAlRegistrar, verificarQueNoExcede, responderSiExceso,
   leerContado, sincronizarPagosContado, partesContadoDe, partesContadoPorComprobante, resumirContado,
@@ -34,9 +34,9 @@ import {
 } from "../utils/cheques.js";
 import { depreciacionOficinaComoGastos } from "../utils/depreciacionBienes.js";
 import MovimientoSocio from "../models/MovimientoSocio.js";
-import { sincronizarPagoDeSocio, socioQuePagoElGasto, SocioError, quitarMovimientosDeGasto, RendicionError, rendicionDelGasto } from "../utils/pagosDeSocios.js";
+import { sincronizarPagoDeSocio, socioQuePagoElGasto, SocioError, RendicionError, rendicionDelGasto } from "../utils/pagosDeSocios.js";
 import {
-  sincronizarPagoDeOtraEmpresa, cuentaQuePagoElGasto, OtraEmpresaError, quitarDeudasDePagos,
+  sincronizarPagoDeOtraEmpresa, cuentaQuePagoElGasto, OtraEmpresaError,
 } from "../utils/pagosDeOtraEmpresa.js";
 import { MARCA_OTRA_EMPRESA } from "../utils/pagosDeOtraEmpresa.js";
 import { sincronizarPagoDesdeCaja, cajaQuePagoElGasto, cajasQuePagaron, CajaError } from "../utils/cajas.js";
@@ -54,7 +54,7 @@ const CAJA_Y_CONTADO = "Si se pagó desde una caja, no lleva partes pagadas en e
 import RendicionCaja from "../models/RendicionCaja.js";
 import { resumirRendiciones } from "../utils/rendiciones.js";
 import {
-  sincronizarDeudasDeCheques, chequesDeTercerosValidos, DeudaChequeError, quitarDeudasDeCheques,
+  sincronizarDeudasDeCheques, chequesDeTercerosValidos, DeudaChequeError,
 } from "../utils/deudasDeChequesDeTerceros.js";
 import { finDeMes } from "../utils/inversiones.js";
 import RubroFlujo from "../models/RubroFlujo.js";
@@ -76,7 +76,7 @@ const includeClasificacion = [
 ];
 import upload from "../middlewares/upload.js";
 import GastoObra from "../models/GastoObra.js";
-import { validarRepartoAdmin, sincronizarRepartoAdmin, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, sincronizarCreditosDelReparto, responderSiReparto } from "../utils/repartoGasto.js";
+import { validarRepartoAdmin, sincronizarRepartoAdmin, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, responderSiReparto } from "../utils/repartoGasto.js";
 import Gasto from "../models/Gasto.js";
 
 // En casa central, ¿la factura deja algo en la oficina? Lo que no va a una
@@ -1209,25 +1209,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
   try {
     const gasto = await GastoAdministrativo.findByPk(req.params.id);
     if (!gasto) return res.status(404).json({ message: "Gasto no encontrado" });
-    await sequelize.transaction(async (t) => {
-      // Borrarlo le cambia el total a un mes ya informado.
-      await verificarPeriodo(gasto.fecha, t, "no se puede borrar un gasto de un mes cerrado");
-      // Lo que tenía de un cheque que paga varios gastos vuelve a quedar sin asignar.
-      const grupos = await gruposDe({ gasto_admin_id: gasto.id }, { transaction: t });
-      await Cheque.destroy({ where: { gasto_admin_id: gasto.id }, transaction: t });
-      await recalcularSobrantes(grupos, { transaction: t });
-      await quitarMovimientosDeGasto({ gasto_admin_id: gasto.id }, { transaction: t });
-      await quitarDeudasDeCheques({ gasto_admin_id: gasto.id }, { transaction: t });
-      await quitarDeudasDePagos({ gasto_admin_id: gasto.id }, { transaction: t });
-      // Lo que se pagó por otra empresa (Seguros) deja de ser un crédito con ella.
-      await sincronizarCreditosDelReparto({ gastoAdminId: gasto.id, filas: [], transaction: t });
-      // Y sus pagos: si quedaban vivos, el flujo los salteaba sin avisar.
-      await quitarPagosDeGasto({ gasto_admin_id: gasto.id }, { transaction: t });
-      // Soft-delete: los comprobantes quedan por si hay que recuperarlo.
-      await gasto.destroy({ transaction: t });
-      // Si dejó un saldo a favor que ya se usó, primero hay que deshacer el uso.
-      if (Number(gasto.saldo_a_favor) > 0) await verificarQueAlcanza([gasto], t);
-    });
+    await sequelize.transaction((t) => borrarGastoAdmin(gasto, { transaction: t }));
     res.json({ message: "Gasto administrativo eliminado" });
   } catch (err) {
     if (responderSiPeriodoCerrado(res, err)) return;

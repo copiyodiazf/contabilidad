@@ -57,6 +57,7 @@
           <!-- Caución: lo normal es cargarle las facturas, cada una a su obra. -->
           <button v-if="esCaucion" class="btn-action seg-btn" @click="cargarFacturasDe(p)">Cargar sus facturas</button>
           <button :class="['btn-action', 'seg-btn', { 'seg-btn-sec': esCaucion }]" @click="abrirReparto(p)">{{ esCaucion ? 'Repartir por importe' : 'Repartir' }}</button>
+          <button v-if="esCaucion && authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
         </template>
       </div>
     </div>
@@ -157,6 +158,10 @@
             </table>
           </div>
           <div class="card-title seg-sub">Pagos a la aseguradora</div>
+          <p v-if="authStore.isAdmin && pagos.some((p) => !p.facturas_poliza)" class="seg-nota" style="margin-top:0;">
+            Los que dicen <b>sin datos de póliza</b> se cargaron antes de los lotes. Para pasarlos: <b>🗑 Borrar</b> y cargar el lote de nuevo.
+            El cheque no se pierde: queda sin gasto y en el lote nuevo se elige con "Usar un cheque ya emitido".
+          </p>
         </template>
 
         <div v-if="!pagos.length" class="vacio">No hay pagos de {{ esCaucion ? 'pólizas' : 'seguros' }} en estas fechas.</div>
@@ -183,6 +188,8 @@
                   <small v-if="p.se_pasa" class="seg-alerta">El reparto suma más que el pago: corregilo.</small>
                   <small v-if="p.facturas_poliza" class="seg-desc">{{ p.facturas_poliza }} factura{{ p.facturas_poliza === 1 ? '' : 's' }} de pólizas: cada una va a su obra (se cambia desde el gasto).</small>
                   <small v-else-if="p.por_factura" class="seg-desc">Repartido por factura: se cambia desde el gasto.</small>
+                  <small v-else-if="esCaucion" class="seg-desc">sin datos de póliza</small>
+                  <small v-if="esCaucion && p.cheques?.length" class="seg-desc">Cheque N° {{ p.cheques.map((c) => c.numero).join(', ') }}</small>
                 </td>
                 <td class="acc">
                   <template v-if="authStore.canModify">
@@ -191,6 +198,7 @@
                     </button>
                     <router-link :to="{ name: 'GastosAdmin', query: { editar: p.id, volver: $route.fullPath } }" class="btn-sm" title="Ver o corregir el pago"><i class="fas fa-receipt"></i></router-link>
                   </template>
+                  <button v-if="esCaucion && authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
                 </td>
               </tr>
             </tbody>
@@ -290,6 +298,7 @@ export default {
       repartiendo: null, modo: "importe", importes: {}, personas: {}, personasOficina: "", verTodas: false,
       // Caución (03/12/2026): las facturas del período y las pólizas.
       facturas: [], polizas: [], filtroObra: "", filtroTipo: "",
+      borrando: null,
     };
   },
   computed: {
@@ -404,6 +413,30 @@ export default {
         },
       });
     },
+    // Borrar un pago para cargarlo de nuevo como lote (Falube, 04/12/2026). El
+    // motivo lo pide el interceptor (utils/motivo.js). Un gasto de oficina no
+    // vuelve de la papelera desde ninguna pantalla: se avisa antes.
+    async borrarPago(p) {
+      const sueltos = (p.cheques || []).filter((c) => c.queda_suelto);
+      const n = sueltos.map((c) => c.numero).join(", ");
+      const lineas = [
+        `Vas a borrar el pago del ${formatFecha(p.fecha)} a ${p.proveedor || "la aseguradora"} por $${this.fmt(p.monto)}.`, "",
+        ...(p.facturas_poliza ? [`• Se borran también sus ${p.facturas_poliza} factura(s) de pólizas.`] : []),
+        sueltos.length
+          ? `• ${sueltos.length === 1 ? `El cheque N° ${n} no se borra: queda` : `Los cheques N° ${n} no se borran: quedan`} sin gasto. En el lote nuevo elegí la forma de pago "Cheque" y "Usar un cheque ya emitido".`
+          : "• El pago se borra con él: el mes baja ese importe hasta que cargues el lote nuevo con \"Ya está pagado\" y la fecha en que salió.",
+        "• No se puede recuperar desde la pantalla.", "", "¿Seguir? Después te va a pedir el motivo.",
+      ];
+      if (!confirm(lineas.join("\n"))) return;
+      this.borrando = p.id;
+      try {
+        const { data } = await api.delete(`/seguros/${p.id}`);
+        this.toast.success(data.message || "Pago borrado", { timeout: 9000 });
+        await this.cargar();
+      } catch (e) {
+        this.toast.error(e.response?.data?.message || "No se pudo borrar el pago");
+      } finally { this.borrando = null; }
+    },
     // Un pago que quedó para repartir: se le cargan las facturas, cada una a su obra.
     cargarFacturasDe(p) {
       this.$router.push({ name: "GastosAdmin", query: { editar: p.id, caucion: 1, volver: this.$route.fullPath } });
@@ -500,6 +533,8 @@ export default {
 .chip.vig-sin_vigencia { background: rgba(107, 114, 128, 0.12); color: #374151; }
 .seg-sub { margin: 18px 0 8px; font-size: 0.95rem; }
 .seg-btn-sec { background: #64748b; }
+.seg-borrar { border: none; border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 0.8rem; background: rgba(220, 38, 38, 0.1) !important; color: #b91c1c !important; }
+.seg-borrar:disabled { opacity: 0.5; cursor: default; }
 .seg-nc td { color: #b91c1c; }
 .nowrap { white-space: nowrap; }
 .seg-alerta { display: block; color: #b91c1c; font-size: 0.78rem; font-weight: 600; }

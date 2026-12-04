@@ -56,7 +56,7 @@ const QUE = {
   "mano-obra": "datos de mano de obra", liquidaciones: "una liquidación", usuarios: "un usuario", proveedores: "un proveedor",
   bancos: "un banco", "cuentas-bancarias": "una cuenta bancaria", "catalogo-gastos": "el catálogo de rubros", rubros: "un rubro",
   contabilidad: "un asiento", facturacion: "una factura", "fondo-reparo": "el fondo de reparo", presupuesto: "el presupuesto",
-  informes: "el saldo inicial de caja", glosario: "el glosario", "notas-pedido": "una nota de pedido", cotizaciones: "una cotización",
+  seguros: "un pago de seguros o pólizas", informes: "el saldo inicial de caja", glosario: "el glosario", "notas-pedido": "una nota de pedido", cotizaciones: "una cotización",
 };
 function queSeHace(config) {
   const metodo = String(config.method || "get").toUpperCase();

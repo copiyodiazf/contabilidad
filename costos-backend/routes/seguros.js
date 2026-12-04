@@ -35,6 +35,10 @@
 //   - las facturas del período, con su póliza, endoso, vigencia y obra;
 //   - las pólizas: la última factura de cada una dice hasta cuándo está cubierta;
 //   GET  /api/seguros/polizas               → las pólizas conocidas (para completar el próximo lote)
+//
+//   DELETE /api/seguros/:id                 → borra un pago de caución para cargarlo
+//     de nuevo como lote (Falube, 04/12/2026). Pide motivo. Sus cheques no se
+//     borran: quedan sin gasto y el lote nuevo los toma (utils/borrarGastoAdmin.js).
 
 import express from "express";
 import { Op } from "sequelize";
@@ -46,6 +50,9 @@ import Obra from "../models/Obra.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
 import FacturaGasto from "../models/FacturaGasto.js";
 import Gasto from "../models/Gasto.js";
+import Cheque from "../models/Cheque.js";
+import { borrarGastoAdmin, chequeReutilizable } from "../utils/borrarGastoAdmin.js";
+import { responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
 import { NOMBRE_TIPO_POLIZA } from "../utils/polizas.js";
 import { hoyArgentina } from "../utils/fechas.js";
 import { authMiddleware } from "./auth.js";
@@ -229,7 +236,11 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     };
     if (req.query.desde && req.query.hasta) where.fecha = { [Op.between]: [req.query.desde, req.query.hasta] };
     const gastos = await GastoAdministrativo.findAll({
-      where, include: [{ model: GastoObra, as: "reparto", required: false }], order: [["fecha", "DESC"], ["id", "DESC"]],
+      where, order: [["fecha", "DESC"], ["id", "DESC"]],
+      include: [
+        { model: GastoObra, as: "reparto", required: false },
+        { model: Cheque, as: "cheques", required: false, separate: true, attributes: ["id", "gasto_admin_id", "numero", "banco", "importe", "estado", "origen"] },
+      ],
     });
     const obras = await Obra.findAll({ attributes: ["id", "nombre", "activa"], order: [["nombre", "ASC"]] });
     const nombreObra = new Map(obras.map((o) => [o.id, o.nombre]));
@@ -240,6 +251,8 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       id: g.id, tipo: tipoDe(g, rubros), fecha: g.fecha, proveedor: g.proveedor, descripcion: g.descripcion, monto: r2(g.monto),
       rubro_flujo_id: g.rubro_flujo_id, rubro: nombreRubro.get(g.rubro_flujo_id) || null,
       periodo: g.periodo || null, forma_pago: g.forma_pago, reparto_pendiente: !!g.reparto_pendiente,
+      // Con qué se pagó: al borrarlo, los cheques reutilizables quedan sueltos.
+      cheques: (g.cheques || []).map((c) => ({ numero: c.numero, banco: c.banco, importe: r2(c.importe), queda_suelto: chequeReutilizable(c) })),
       ...estadoDelReparto(g, g.reparto, nombreObra, nombreCuenta),
     })).filter((p) => p.tipo);
     const pagos = todos.filter((p) => p.tipo === tipo);
@@ -318,5 +331,29 @@ async function repartir(req, res, { primero }) {
 
 router.post("/:id/repartir", authMiddleware, hasRole(["admin", "operator"]), (req, res) => repartir(req, res, { primero: true }));
 router.put("/:id/reparto", authMiddleware, hasRole(["admin", "operator"]), (req, res) => repartir(req, res, { primero: false }));
+
+// Borrar un pago de caución, para volver a cargarlo como lote de facturas.
+router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
+  try {
+    const g = await GastoAdministrativo.findByPk(req.params.id);
+    if (!g) return res.status(404).json({ message: "El pago no existe." });
+    if (tipoDe(g, await rubrosPorTipo()) !== "caucion") {
+      return res.status(400).json({ message: "Ese gasto no es de pólizas de caución: se borra desde Gastos de la oficina." });
+    }
+    const sueltos = await sequelize.transaction((t) => borrarGastoAdmin(g, { transaction: t, soltarCheques: true }));
+    const n = sueltos.map((c) => c.numero).join(", ");
+    res.json({
+      message: !sueltos.length ? "Pago borrado."
+        : `Pago borrado. ${sueltos.length === 1 ? `El cheque N° ${n} quedó` : `Los cheques N° ${n} quedaron`} sin gasto, para usar en el lote nuevo.`,
+      cheques_sueltos: sueltos,
+    });
+  } catch (e) {
+    if (responderSiPeriodoCerrado(res, e)) return;
+    if (responderSiSaldoAFavor(res, e)) return;
+    if (responderSiReparto(res, e)) return;
+    console.error(e);
+    res.status(500).json({ message: "Error al borrar el pago" });
+  }
+});
 
 export default router;
