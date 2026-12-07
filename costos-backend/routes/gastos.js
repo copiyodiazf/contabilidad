@@ -61,7 +61,8 @@ import { pagosEnRangoPorGasto } from "../utils/pagosEnRango.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { ajustarPagosDeChequesDe, registrarPagosDeChequesDebitados } from "../utils/pagosDeCheques.js";
 import { verificarDuplicado, responderSiGastoDuplicado } from "../utils/duplicados.js";
-import { facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
+import { facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, quitarCreditosDelReparto, restaurarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
+import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import {
   saldosDe, calcularSaldo, pagarAlRegistrar, ajustarPagoAlRegistrar, verificarQueNoExcede, responderSiExceso,
   leerContado, sincronizarPagosContado, partesContadoDe, resumirContado,
@@ -1071,6 +1072,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
       await quitarMovimientosDeGasto({ gasto_id: gasto.id }, { transaction: t });
       await quitarDeudasDeCheques({ gasto_id: gasto.id }, { transaction: t });
       await quitarDeudasDePagos({ gasto_id: gasto.id }, { transaction: t });
+      await quitarCreditosDelReparto({ gasto_id: gasto.id }, { transaction: t });
       // Y sus pagos: si quedaban vivos, el flujo los salteaba sin avisar.
       await quitarPagosDeGasto({ gasto_id: gasto.id }, { transaction: t, permanente });
       // En la papelera los comprobantes se conservan intactos, para poder
@@ -1087,6 +1089,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
   } catch (err) {
     if (responderSiPeriodoCerrado(res, err)) return;
     if (responderSiSaldoAFavor(res, err)) return;
+    if (responderSiDeudaConDevoluciones(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al eliminar gasto" });
   }
@@ -1112,6 +1115,7 @@ router.put("/:id/restaurar", authMiddleware, hasRole(["admin"]), async (req, res
       await restaurarMovimientosDeGasto(conElGasto, { transaction: t });
       await restaurarDeudasDeCheques(conElGasto, { transaction: t });
       await restaurarDeudasDePagos(conElGasto, { transaction: t });
+      await restaurarCreditosDelReparto(conElGasto, { transaction: t });
       // Vuelven los pagos que se fueron con él, y el saldo a favor que usaban.
       const { usosSaldoAFavor } = await restaurarPagosDeGasto({ gasto_id: gasto.id }, { transaction: t });
       if (usosSaldoAFavor) await verificarQueAlcanza([gasto], t);

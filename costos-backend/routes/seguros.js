@@ -53,6 +53,7 @@ import Gasto from "../models/Gasto.js";
 import Cheque from "../models/Cheque.js";
 import { borrarGastoAdmin, chequeReutilizable } from "../utils/borrarGastoAdmin.js";
 import { responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
+import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import { NOMBRE_TIPO_POLIZA } from "../utils/polizas.js";
 import { hoyArgentina } from "../utils/fechas.js";
 import { authMiddleware } from "./auth.js";
@@ -351,6 +352,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
     if (responderSiPeriodoCerrado(res, e)) return;
     if (responderSiSaldoAFavor(res, e)) return;
     if (responderSiReparto(res, e)) return;
+    if (responderSiDeudaConDevoluciones(res, e)) return;
     console.error(e);
     res.status(500).json({ message: "Error al borrar el pago" });
   }

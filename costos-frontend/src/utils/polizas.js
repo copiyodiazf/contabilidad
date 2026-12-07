@@ -6,6 +6,7 @@ export const TIPOS_POLIZA = [
   { valor: "mantenimiento_oferta", texto: "Mantenimiento de oferta" },
   { valor: "ejecucion_contrato", texto: "Ejecución de contrato" },
   { valor: "anticipo_financiero", texto: "Anticipo financiero" },
+  { valor: "garantia_anticipos", texto: "Garantía de anticipos" },
   { valor: "sustitucion_fondo_reparo", texto: "Sustitución de fondo de reparo" },
 ];
 export const nombreTipoPoliza = (v) => TIPOS_POLIZA.find((t) => t.valor === v)?.texto || v || "";

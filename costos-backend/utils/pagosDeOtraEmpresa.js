@@ -18,6 +18,7 @@ import PagoImputacion from "../models/PagoImputacion.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
 import CancelacionImputacion from "../models/CancelacionImputacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import { borrarDeudasSinDevoluciones } from "./deudaConDevoluciones.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 // Así se reconoce el pago que dejó el formulario del gasto (el de Registrar
@@ -130,9 +131,15 @@ export async function sincronizarPagoDeOtraEmpresa({ duenio, cuentaId, monto, fe
   return pago;
 }
 
-// Gasto a la papelera / restaurado: la deuda con la otra empresa lo acompaña.
+// Gasto a la papelera / restaurado: la deuda con la otra empresa lo acompaña. Si
+// ya se le devolvió algo, no se borra (utils/deudaConDevoluciones.js).
 export async function quitarDeudasDePagos(duenio, { transaction }) {
-  await ObligacionRelacionada.destroy({ where: { ...duenio, pago_id: { [Op.ne]: null }, cheque_id: null, sentido: "debemos" }, transaction });
+  await borrarDeudasSinDevoluciones({ ...duenio, pago_id: { [Op.ne]: null }, cheque_id: null, sentido: "debemos" }, { transaction });
+}
+// Un pago que se borra solo (sin el gasto): también se lleva su deuda. Antes el
+// gasto quedaba sin pagar y se le seguía debiendo a la empresa.
+export async function quitarDeudaDelPago(pagoId, { transaction }) {
+  await borrarDeudasSinDevoluciones({ pago_id: pagoId, sentido: "debemos" }, { transaction, que: "ese pago" });
 }
 export async function restaurarDeudasDePagos(duenio, { transaction }) {
   await ObligacionRelacionada.restore({ where: { ...duenio, pago_id: { [Op.ne]: null }, cheque_id: null, sentido: "debemos" }, transaction });

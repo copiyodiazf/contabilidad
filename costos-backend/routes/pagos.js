@@ -10,7 +10,8 @@ import express from "express";
 import { Op } from "sequelize";
 import { sequelize } from "../database.js";
 import Pago, { MEDIOS_PAGO } from "../models/Pago.js";
-import { fijarDeudaDePago, OtraEmpresaError } from "../utils/pagosDeOtraEmpresa.js";
+import { fijarDeudaDePago, quitarDeudaDelPago, OtraEmpresaError } from "../utils/pagosDeOtraEmpresa.js";
+import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
 import Caja from "../models/Caja.js";
 import { verificarSaldoDeCaja, CajaError, MARCA_CAJA } from "../utils/cajas.js";
@@ -646,6 +647,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
         );
       }
       await quitarMovimientosDePago(pago.id, { transaction: t });
+      await quitarDeudaDelPago(pago.id, { transaction: t });
       const eraParteDelGasto = pago.origen === "contado";
       const gastos = eraParteDelGasto
         ? (await PagoImputacion.findAll({ where: { pago_id: pago.id }, attributes: ["gasto_id"], raw: true, transaction: t }))
@@ -665,6 +667,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
     res.json({ message: "Pago eliminado" });
   } catch (err) {
     if (responderSiPeriodoCerrado(res, err)) return;
+    if (responderSiDeudaConDevoluciones(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al eliminar el pago" });
   }

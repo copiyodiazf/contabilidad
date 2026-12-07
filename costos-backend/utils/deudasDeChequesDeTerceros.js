@@ -8,6 +8,7 @@ import Cheque from "../models/Cheque.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
 import CancelacionImputacion from "../models/CancelacionImputacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import { borrarDeudasSinDevoluciones } from "./deudaConDevoluciones.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 
@@ -77,9 +78,9 @@ export async function sincronizarDeudasDeCheques({ duenio, fecha, descripcion, u
   }
 }
 
-// Gasto a la papelera / restaurado.
+// Gasto a la papelera / restaurado. Con devoluciones imputadas, no se borra.
 export async function quitarDeudasDeCheques(duenio, { transaction }) {
-  await ObligacionRelacionada.destroy({ where: { ...duenio, cheque_id: { [Op.ne]: null } }, transaction });
+  await borrarDeudasSinDevoluciones({ ...duenio, cheque_id: { [Op.ne]: null } }, { transaction });
 }
 export async function restaurarDeudasDeCheques(duenio, { transaction }) {
   await ObligacionRelacionada.restore({ where: { ...duenio, cheque_id: { [Op.ne]: null } }, transaction });

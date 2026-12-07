@@ -21,6 +21,7 @@ import FacturaGasto from "../models/FacturaGasto.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
 import CancelacionImputacion from "../models/CancelacionImputacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import { borrarDeudasSinDevoluciones } from "./deudaConDevoluciones.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 
@@ -442,6 +443,16 @@ export async function sincronizarCreditosDelReparto({ gastoId = null, gastoAdmin
   }
 }
 
+// Gasto de obra a la papelera / restaurado: lo que la otra empresa quedó debiendo
+// por su parte lo acompaña. Antes el gasto se borraba y la empresa seguía debiendo
+// una compra que ya no estaba (04/12/2026). Con cobros imputados, no se borra.
+const CREDITO_DEL_REPARTO = { cheque_id: null, pago_id: null, sentido: "nos_deben" };
+export async function quitarCreditosDelReparto(duenio, { transaction }) {
+  await borrarDeudasSinDevoluciones({ ...duenio, ...CREDITO_DEL_REPARTO }, { transaction });
+}
+export async function restaurarCreditosDelReparto(duenio, { transaction }) {
+  await ObligacionRelacionada.restore({ where: { ...duenio, ...CREDITO_DEL_REPARTO }, transaction });
+}
 
 // ── Gastos de casa central ───────────────────────────────────────────────
 // Un gasto de oficina es de estructura: se prorratea entre las obras activas

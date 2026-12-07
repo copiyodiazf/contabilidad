@@ -17,6 +17,7 @@ import { ajustarPagosDeChequesDe } from "../utils/pagosDeCheques.js";
 import { completarChequesVinculados } from "../utils/chequesSinGasto.js";
 import { claveProveedor, excesoSobre, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
 import { borrarGastoAdmin } from "../utils/borrarGastoAdmin.js";
+import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import {
   saldosDe, calcularSaldo, pagarAlRegistrar, ajustarPagoAlRegistrar, verificarQueNoExcede, responderSiExceso,
   leerContado, sincronizarPagosContado, partesContadoDe, partesContadoPorComprobante, resumirContado,
@@ -1215,6 +1216,7 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
     if (responderSiPeriodoCerrado(res, err)) return;
     if (responderSiSaldoAFavor(res, err)) return;
     if (responderSiReparto(res, err)) return;
+    if (responderSiDeudaConDevoluciones(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al eliminar gasto administrativo" });
   }

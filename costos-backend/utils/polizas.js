@@ -7,21 +7,24 @@
 // hasta que se devuelve el original), así que la misma póliza aparece en muchos
 // lotes con endosos sucesivos (971060: endoso 16 en agosto, 17 en noviembre).
 //
-// Los cuatro tipos son los riesgos que se garantizan en obra pública:
+// Los tipos son los riesgos que se garantizan en obra pública:
 //   mantenimiento_oferta      → la oferta de una licitación (todavía no hay obra:
 //                               va a la oficina si la obra no está cargada)
 //   ejecucion_contrato        → el cumplimiento del contrato
 //   anticipo_financiero       → el anticipo que paga el comitente
+//   garantia_anticipos        → "Garantía de anticipos", como la llama la
+//                               aseguradora (pedido de un socio, 07/12/2026)
 //   sustitucion_fondo_reparo  → en vez de retener el fondo de reparo de un certificado
 
 import { esFecha } from "./validacion.js";
 
-export const TIPOS_POLIZA = ["mantenimiento_oferta", "ejecucion_contrato", "anticipo_financiero", "sustitucion_fondo_reparo"];
+export const TIPOS_POLIZA = ["mantenimiento_oferta", "ejecucion_contrato", "anticipo_financiero", "garantia_anticipos", "sustitucion_fondo_reparo"];
 
 export const NOMBRE_TIPO_POLIZA = {
   mantenimiento_oferta: "Mantenimiento de oferta",
   ejecucion_contrato: "Ejecución de contrato",
   anticipo_financiero: "Anticipo financiero",
+  garantia_anticipos: "Garantía de anticipos",
   sustitucion_fondo_reparo: "Sustitución de fondo de reparo",
 };
 
