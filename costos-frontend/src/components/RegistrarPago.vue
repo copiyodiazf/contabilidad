@@ -2,7 +2,7 @@
   <div class="modal-overlay" @click.self="$emit('cerrar')">
     <div class="modal-box">
       <div class="modal-header">
-        <h3>Registrar pago</h3>
+        <h3>{{ pagadoCompleto ? 'Pagos del gasto' : 'Registrar pago' }}</h3>
         <button @click="$emit('cerrar')" class="modal-close">✕</button>
       </div>
 
@@ -79,6 +79,14 @@
           <button type="button" class="btn-action cp-btn" @click="usarSaldo">Usarlo en este pago</button>
         </div>
 
+        <!-- Pagado completo: no hay nada que registrar. Se abre para ver los
+             pagos de arriba y borrar uno mal cargado (09/12/2026). -->
+        <p v-if="pagadoCompleto" class="nota-pagado">
+          Este gasto está pagado completo. Si un pago está mal o repetido, borralo arriba
+          <template v-if="!authStore.isAdmin">(lo puede hacer un usuario administrador)</template>
+          y después corregí el gasto si hace falta.
+        </p>
+        <template v-else>
         <!-- La moneda del pago (utils/moneda.js). Contra una factura en dólares
              se cancelan dólares, salgan en pesos o en dólares: lo que cambia es
              cuántos pesos salen, al dólar del día. -->
@@ -247,6 +255,7 @@
           <span v-if="guardando"><i class="fas fa-spinner fa-spin"></i> Guardando...</span>
           <span v-else><i class="fas fa-check"></i> Registrar pago de {{ enDolares ? 'US$ ' : '$' }}{{ fmt(form.importe || 0) }}</span>
         </button>
+        </template>
       </div>
     </div>
   </div>
@@ -300,6 +309,8 @@ export default {
     };
   },
   computed: {
+    // No falta nada: la ventana queda para ver y corregir los pagos.
+    pagadoCompleto() { return this.pagosCargados.length > 0 && Number(this.pagado?.saldo) <= 0.009 && !this.chequesSinDebitar.length; },
     hoy() { return hoyArgentina(); },
     cajasAbiertas() { return this.cajas.filter((c) => c.activa); },
     // El campo del monto cambia según el tipo de comprobante.
@@ -549,6 +560,7 @@ export default {
 </script>
 
 <style scoped>
+.nota-pagado { margin: 4px 0 0; padding: 10px 12px; border-radius: 8px; background: rgba(21,128,61,0.08); color: #14532d; font-size: 0.9rem; }
 .pagos-cargados { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(100,116,139,0.08); font-size: 0.87rem; }
 .pc-acciones { display: flex; gap: 6px; }
 .saldo-favor { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap;

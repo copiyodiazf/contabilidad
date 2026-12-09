@@ -215,14 +215,29 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
     // Los gastos de ese concepto en el mes (hasta una semana después: el del 30 se carga el 1°).
     const delConcepto = (x) => x.rubro_flujo_id === cc.rubro.id && (!cc.concepto || x.concepto_id === cc.concepto.id);
     const entre = (x, d, h) => dia(x.fecha) >= d && dia(x.fecha) <= h;
-    const { gastos: enElMes, deOtroBanco, sinBanco } = deEsteBanco(gastos.filter((x) => delConcepto(x) && entre(x, `${g.mes}-01`, correr(finDeMes(g.mes), 7))), bancoExtracto, reservados);
+    // La semana siguiente trae también los gastos del mes que sigue: en el BSE
+    // de julio de MDF, los 27 impuestos del 03 al 07/08 (período 08/2026, los
+    // del resumen de agosto) se sumaban a los de julio, la pantalla decía que
+    // "suman justo lo del banco" con $ 283.847,86 de menos en julio, y la
+    // contadora borró lo que había cargado bien (07/12/2026). Uno del mes
+    // siguiente que dice ser de ese mes (su período) no es de este resumen.
+    const finMes = finDeMes(g.mes), mesQueSigue = correr(finMes, 1).slice(0, 7);
+    const enLaVentana = (x) => entre(x, `${g.mes}-01`, finMes) ||
+      (entre(x, correr(finMes, 1), correr(finMes, 7)) && String(x.periodo || "").slice(0, 7) !== mesQueSigue);
+    const { gastos: enElMes, deOtroBanco, sinBanco } = deEsteBanco(gastos.filter((x) => delConcepto(x) && enLaVentana(x)), bancoExtracto, reservados);
     const libre = (x) => r2(Number(x.monto) - (enganchado.get(`gasto_admin:${x.id}`) || 0));
-    const disponibles = enElMes.filter((x) => libre(x) > 0.009);
+    const sumaDe = (l) => r2(l.reduce((s, x) => s + libre(x), 0));
+    const todos = enElMes.filter((x) => libre(x) > 0.009);
+    // Y los de la semana siguiente que quedan cuentan solo si hacen falta: si
+    // no hay ninguno del mes (el del 30 se carga el 1°) o si con ellos el total
+    // da justo lo del banco y sin ellos no.
+    const delMes = todos.filter((x) => dia(x.fecha) <= finMes), cola = todos.filter((x) => dia(x.fecha) > finMes);
+    const disponibles = !delMes.length || !cola.length ? todos
+      : Math.abs(sumaDe(delMes) - importe) >= 0.01 && Math.abs(sumaDe(todos) - importe) < 0.01 ? todos : delMes;
     // Un gasto del concepto que no dice el banco cuenta si con él el total da
     // justo lo del banco: la contadora de MDF cargó la diferencia de octubre sin
     // poner "Galicia" (01/12/2026) y el lote le seguía proponiendo corregir el
     // otro gasto, que con eso quedaba contado dos veces.
-    const sumaDe = (l) => r2(l.reduce((s, x) => s + libre(x), 0));
     const sinBancoLibres = (sinBanco || []).filter((x) => libre(x) > 0.009);
     if (sinBancoLibres.length && Math.abs(sumaDe(disponibles) - importe) >= 0.01 && Math.abs(sumaDe([...disponibles, ...sinBancoLibres]) - importe) < 0.01) {
       disponibles.push(...sinBancoLibres);

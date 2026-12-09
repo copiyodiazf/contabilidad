@@ -105,8 +105,10 @@
                   </a>
                   <button v-if="(g.comprobantes || []).some((c) => c.tipo === 'factura')" @click="detalleFactura = g"
                           class="btn-sm btn-comprobante" title="Ver detalle de factura">🧾</button>
-                  <button v-if="authStore.canModify && g.pago && !g.pago.esta_pagado"
-                          @click="pagando = g" class="btn-sm btn-pagar" title="Registrar un pago">
+                  <!-- También con el gasto pagado: ahí se ven y se borran los pagos. -->
+                  <button v-if="authStore.canModify && g.pago"
+                          @click="pagando = g" class="btn-sm btn-pagar" :class="{ 'btn-pagado-ver': g.pago.esta_pagado }"
+                          :title="g.pago.esta_pagado ? 'Ver o corregir los pagos' : 'Registrar un pago'">
                     <i class="fas fa-hand-holding-dollar"></i>
                   </button>
                   <button v-if="authStore.canModify" @click="editarGasto(g)" class="btn-sm btn-edit"><i class="fas fa-edit"></i></button>
@@ -1015,8 +1017,13 @@ export default {
       return [...new Set(permitidas.map(categoriaCatalogoDeAdmin))];
     },
     rubrosAgrupados() {
-      const admin = this.categoriasCatalogo.includes("administrativos_financieros");
-      return this.categoriasCatalogo.map((cat) => ({
+      const propias = this.categoriasCatalogo;
+      const admin = propias.includes("administrativos_financieros");
+      // Al editar, cualquier categoría: un gasto cargado en materiales que era
+      // de la oficina no se podía pasar a administrativos (Falube, 07/12/2026).
+      // Las de la sección desde donde se abrió van primero.
+      const categorias = this.editando ? [...new Set([...propias, ...Object.keys(NOMBRE_CATEGORIA_CATALOGO)])] : propias;
+      return categorias.map((cat) => ({
         nombre: NOMBRE_CATEGORIA_CATALOGO[cat],
         // Los de socios y otras empresas se muestran con los administrativos.
         rubros: this.catalogo.filter((r) => r.categoria === cat && (r.destino === "gasto" || (admin && cat === "administrativos_financieros"))),
@@ -1241,6 +1248,9 @@ export default {
           cuenta_relacionada_id: c.cuenta_relacionada_id || null,
           estado: c.estado, reemplazado_por_id: c.reemplazado_por_id,
           fecha_vencimiento: c.fecha_vencimiento || "", importe: c.importe || "",
+          // Lo que no se ve en el formulario también viaja: guardar sin
+          // mandarlo dejaba el cheque sin fecha de débito (07/12/2026).
+          fecha_emision: c.fecha_emision || null, fecha_pago: c.fecha_pago || null, beneficiario: c.beneficiario || null,
           tipo_cambio: c.tipo_cambio ? Number(c.tipo_cambio) : "",
           observaciones: c.observaciones || "",
           // Los que pagan además otros gastos traen lo que dice el papel.
@@ -1619,6 +1629,11 @@ export default {
       if (this.editando) {
         const { data } = await api.put(`/gastos-admin/${this.form._id}`, fd, { headers });
         this.toast.success("Gasto actualizado");
+        // Pasó a otra categoría: deja de verse en esta lista, y se avisa dónde está.
+        const cat = this.rubroElegido?.categoria;
+        if (cat && !this.categoriasCatalogo.includes(cat)) {
+          this.toast.info(`Ahora está en ${NOMBRE_CATEGORIA_CATALOGO[cat] || cat}.`);
+        }
         return data;
       }
       const { data } = await api.post("/gastos-admin", fd, { headers });
@@ -1810,6 +1825,7 @@ export default {
 .btn-hist { background: var(--color-surface-2); color: var(--color-text-muted); }
 .btn-comprobante { background: rgba(21,128,61,0.12); color: #15803d; text-decoration: none; display: inline-flex; align-items: center; }
 .btn-pagar { background: rgba(21,128,61,0.12); color: #15803d; }
+.btn-pagar.btn-pagado-ver { background: rgba(100,116,139,0.12); color: #64748b; }
 .aviso-destino { font-size: 0.86rem; line-height: 1.5; padding: 10px 12px; border-radius: 8px; background: rgba(14,116,144,0.10); color: var(--color-text); }
 .badge-categoria { background: rgba(var(--accent-rgb),0.10); color: var(--color-accent); }
 .badge-pagado { background: rgba(21,128,61,0.14); color: #15803d; }

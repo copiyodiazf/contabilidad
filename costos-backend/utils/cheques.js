@@ -410,6 +410,17 @@ export async function sincronizarCheques({ lista, duenio, transaction, permitirD
     };
     const existente = ch.id ? existentes.find((e) => e.id === Number(ch.id)) : null;
 
+    // Editar el gasto no borra lo que la pantalla no manda. La de gastos de
+    // casa central no trae la fecha de emisión, el beneficiario ni la fecha
+    // de débito, y guardarla los dejaba en blanco: en Falube, cambiarle el
+    // rubro a un gasto pagado con cheque le borró el débito del 28/04 al
+    // cheque 16553576 (07/12/2026). La fecha de débito, como el estado, se
+    // cambia desde Cheques o la conciliación: un cheque pagado no la pierde.
+    if (existente) {
+      for (const k of ["fecha_emision", "beneficiario"]) if (ch[k] === undefined) datos[k] = existente[k];
+      if (ch.fecha_pago === undefined || (!ch.fecha_pago && existente.estado === "pagado")) datos.fecha_pago = existente.fecha_pago;
+    }
+
     // Un cheque emitido antes de que llegara la factura: se engancha el que
     // ya existe (con sus datos del papel), no se crea otro.
     if (!existente && ch.vincular_cheque_id) {

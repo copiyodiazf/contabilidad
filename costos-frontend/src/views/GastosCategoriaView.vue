@@ -124,8 +124,12 @@
                   <button v-if="f.cheques?.length" class="btn-sm b-cheques" title="Ver cheques" @click="verCheques(f)">
                     <i class="fas fa-file-invoice-dollar"></i>
                   </button>
-                  <button v-if="authStore.canModify && f.pago && !f.pago.esta_pagado"
-                          class="btn-sm b-pagar" title="Registrar un pago" @click="pagar(f)">
+                  <!-- También con el gasto pagado: es donde se ven y se borran los
+                       pagos. Un pago de más dejaba el gasto "pagado" y sin forma
+                       de corregirlo desde la pantalla (MDF, 09/12/2026). -->
+                  <button v-if="authStore.canModify && f.pago"
+                          class="btn-sm b-pagar" :class="{ 'b-pagado-ver': f.pago.esta_pagado }"
+                          :title="f.pago.esta_pagado ? 'Ver o corregir los pagos' : 'Registrar un pago'" @click="pagar(f)">
                     <i class="fas fa-hand-holding-dollar"></i>
                   </button>
                   <button v-if="authStore.canModify" class="btn-sm b-edit" title="Editar" @click="editar(f)">
@@ -571,6 +575,8 @@ export default {
 .b-delete { background: rgba(220, 38, 38, 0.12); color: #dc2626; }
 .b-cheques { background: rgba(14, 116, 144, 0.12); color: #0e7490; }
 .b-pagar { background: rgba(21, 128, 61, 0.12); color: #15803d; }
+/* Ya pagado: el mismo botón, apagado, para ver o corregir los pagos. */
+.b-pagar.b-pagado-ver { background: rgba(100, 116, 139, 0.12); color: #64748b; }
 .b-comp { background: rgba(21, 128, 61, 0.12); color: #15803d; }
 .modal-overlay { position: fixed; inset: 0; background: rgba(var(--accent-rgb), 0.3); backdrop-filter: blur(3px); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 20px; }
 .modal-box { background: var(--color-surface); border-radius: 14px; width: 100%; max-width: 520px; max-height: 88vh; overflow-y: auto; box-shadow: 0 8px 32px rgba(var(--accent-rgb), 0.2); }
