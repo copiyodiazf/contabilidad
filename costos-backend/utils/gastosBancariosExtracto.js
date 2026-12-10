@@ -171,6 +171,55 @@ export function porTramosPorImporte(movs, gastos) {
   return null;
 }
 
+/**
+ * Reparte los renglones del banco entre gastos que suman justo lo mismo.
+ * Primero, día por día: si los renglones de un día suman lo que los gastos con
+ * esa fecha, van a esos gastos (los de igual importe, uno a uno). Lo que queda
+ * se reparte en orden de fecha; un renglón puede quedar partido entre dos
+ * gastos. Trabaja en centavos. `gastos`: [{ id, fecha, libre }].
+ * Devuelve { partes: [{ movimiento_id, destino_id, importe }], porDia, enOrden, partidos } o null.
+ */
+export function porReparto(movs, gastos) {
+  const dia = (x) => String(x || "").slice(0, 10);
+  const c = (n) => Math.round(Math.abs(Number(n)) * 100);
+  const total = (l, f) => l.reduce((s, x) => s + f(x), 0);
+  if (!movs.length || !gastos.length || total(movs, (m) => c(m.importe)) !== total(gastos, (g) => c(g.libre))) return null;
+  const restoM = new Map(movs.map((m) => [m.id, c(m.importe)]));
+  const restoG = new Map(gastos.map((g) => [g.id, c(g.libre)]));
+  const partes = [];
+  const dar = (m, g, cent) => {
+    const ya = partes.find((p) => p.movimiento_id === m.id && p.destino_id === g.id);
+    if (ya) ya.cent += cent; else partes.push({ movimiento_id: m.id, destino_id: g.id, cent });
+    restoM.set(m.id, restoM.get(m.id) - cent); restoG.set(g.id, restoG.get(g.id) - cent);
+  };
+  const llenar = (ms, gs) => {
+    for (const m of ms) for (const g of gs) {
+      if (restoM.get(m.id) <= 0) break;
+      const cent = Math.min(restoM.get(m.id), restoG.get(g.id));
+      if (cent > 0) dar(m, g, cent);
+    }
+  };
+  const porFecha = (a, b) => dia(a.fecha).localeCompare(dia(b.fecha)) || (Number(a.orden) || 0) - (Number(b.orden) || 0) || a.id - b.id;
+  const m = [...movs].sort(porFecha), g = [...gastos].sort(porFecha);
+  let porDia = 0;
+  for (const d of [...new Set(m.map((x) => dia(x.fecha)))]) {
+    const ms = m.filter((x) => dia(x.fecha) === d), gs = g.filter((x) => dia(x.fecha) === d);
+    if (!gs.length || total(ms, (x) => restoM.get(x.id)) !== total(gs, (x) => restoG.get(x.id))) continue;
+    for (const x of ms) { const igual = gs.find((y) => restoG.get(y.id) === restoM.get(x.id)); if (igual) dar(x, igual, restoM.get(x.id)); }
+    llenar(ms, gs);
+    porDia += ms.length;
+  }
+  const quedan = m.filter((x) => restoM.get(x.id) > 0);
+  llenar(quedan, g.filter((x) => restoG.get(x.id) > 0));
+  if ([...restoM.values(), ...restoG.values()].some((v) => v !== 0)) return null;
+  const partesDe = new Map();
+  for (const p of partes) partesDe.set(p.movimiento_id, (partesDe.get(p.movimiento_id) || 0) + 1);
+  return {
+    partes: partes.map((p) => ({ movimiento_id: p.movimiento_id, destino_id: p.destino_id, importe: p.cent / 100 })),
+    porDia, enOrden: quedan.length, partidos: [...partesDe.values()].filter((n) => n > 1).length,
+  };
+}
+
 /** La cuenta del lote, sin tocar la base: `gastos` son los de casa central de los rubros del banco. */
 export function armarLote(filas, { catalogo, gastos = [], banco = null, enganchado = new Map(), reservados = new Set(), periodo = null }) {
   const bancoExtracto = bancoDeNombre(banco);
@@ -312,6 +361,29 @@ export function armarLote(filas, { catalogo, gastos = [], banco = null, engancha
       });
       break;
     }
+  }
+
+  // Por reparto. Los gastos suman justo lo del banco, pero ni uno a uno ni por
+  // tramos se aparean con los renglones: en el BSE de julio de MDF, 96 débitos
+  // del impuesto contra 39 gastos (uno por día casi siempre, y uno grande con
+  // el resto), y la contadora los tenía que enganchar a mano (10/12/2026).
+  // Como la plata da justa, se reparten (`porReparto`): un renglón puede quedar
+  // partido entre dos gastos.
+  for (const r of [...lote.a_revisar]) {
+    // Solo los que dicen «suman justo, pero no se pueden aparear»: el gasto que
+    // ya tiene plata enganchada de otro resumen sigue para revisar a mano.
+    if (r.mes_incompleto || !(r.gastos?.length >= 2) || !/no se pueden aparear/.test(r.motivo || "") || Math.abs(r.importe_sistema - r.importe) >= 0.01) continue;
+    const renglones = r.movimiento_ids.map((id) => porId.get(id)).filter(Boolean);
+    const rep = porReparto(renglones, r.gastos);
+    if (!rep) continue;
+    lote.a_revisar.splice(lote.a_revisar.indexOf(r), 1);
+    const { motivo, importe_sistema, ...resto } = r;
+    lote.ya_registrados.push({
+      ...resto, partes: rep.partes, gasto: `${r.gastos.length} gastos, repartidos`, fecha_gasto: r.gastos[r.gastos.length - 1]?.fecha,
+      nota: `Los ${r.gastos.length} gastos suman justo lo del banco y se reparten entre los ${renglones.length} renglones: ` +
+        `${rep.porDia ? `${rep.porDia} renglones con los gastos de su mismo día` : "ninguno coincide por día"}` +
+        `${rep.enOrden ? `, ${rep.enOrden} en orden de fecha` : ""}${rep.partidos ? ` (${rep.partidos} quedan partidos entre dos gastos)` : ""}. Coincide al centavo.${r.nota_sin_banco ? " " + r.nota_sin_banco : ""}`,
+    });
   }
 
   // Un concepto que la contadora sumó dentro de otro: en el BSE de octubre cargó

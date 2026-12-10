@@ -849,8 +849,18 @@ router.post("/:id/registrar-bancarios", authMiddleware, hasRole(["admin", "opera
       // Todos los renglones del grupo de una vez (son cientos: los débitos del
       // impuesto de un mes), con un solo control de lo que vale cada gasto.
       const engancharGrupo = async (g, destinoDe, motivo) => {
-        const lista = g.movimiento_ids.map((id) => ({ movimiento_id: id, tipo: "gasto_admin", destino_id: destinoDe(id), importe: r2(Math.abs(Number(movs.get(id)?.importe))) }));
+        // Repartido (`porReparto`): un renglón puede ir a más de un gasto, cada
+        // parte con su importe. Si no, cada renglón entero a su gasto.
+        const lista = g.partes?.length
+          ? g.partes.map((x) => ({ movimiento_id: Number(x.movimiento_id), tipo: "gasto_admin", destino_id: Number(x.destino_id), importe: r2(x.importe) }))
+          : g.movimiento_ids.map((id) => ({ movimiento_id: id, tipo: "gasto_admin", destino_id: destinoDe(id), importe: r2(Math.abs(Number(movs.get(id)?.importe))) }));
         if (lista.some((x) => movs.get(x.movimiento_id)?.estado !== "pendiente")) throw new Error(`${g.etiqueta}: algún renglón ya no está pendiente; volvé a abrir el resumen`);
+        // Cada renglón, entero: sus partes suman lo que dice el banco.
+        const porMov = new Map();
+        for (const x of lista) porMov.set(x.movimiento_id, r2((porMov.get(x.movimiento_id) || 0) + x.importe));
+        for (const id of g.movimiento_ids) {
+          if (Math.abs((porMov.get(id) || 0) - r2(Math.abs(Number(movs.get(id)?.importe)))) >= 0.01) throw new Error(`${g.etiqueta}: el reparto no da lo que dice el banco; volvé a abrir el resumen`);
+        }
         const enganchado = await enganchadoPorDestino({ transaction: t });
         const porGasto = new Map();
         for (const x of lista) porGasto.set(x.destino_id, r2((porGasto.get(x.destino_id) || 0) + x.importe));
@@ -861,8 +871,13 @@ router.post("/:id/registrar-bancarios", authMiddleware, hasRole(["admin", "opera
           if (ya + suma > Number(gasto.monto) + MISMO_IMPORTE) throw new Error(`${g.etiqueta}: el gasto "${gasto.descripcion}" vale $${fmt(gasto.monto)} y se le querían enganchar $${fmt(ya + suma)}`);
         }
         await MovimientoBancarioEnganche.bulkCreate(lista, { transaction: t });
-        const idsPorGasto = new Map();
-        for (const x of lista) idsPorGasto.set(x.destino_id, [...(idsPorGasto.get(x.destino_id) || []), x.movimiento_id]);
+        const destinosDe = new Map();
+        for (const x of lista) destinosDe.set(x.movimiento_id, [...(destinosDe.get(x.movimiento_id) || []), x.destino_id]);
+        const idsPorGasto = new Map(), partidos = [];
+        for (const [id, destinos] of destinosDe) {
+          if (destinos.length > 1) partidos.push(id);
+          else idsPorGasto.set(destinos[0], [...(idsPorGasto.get(destinos[0]) || []), id]);
+        }
         for (const [destino, ids] of idsPorGasto) {
           await MovimientoBancario.update({
             estado: "conciliado", gasto_admin_id: destino, cheque_id: null, gasto_id: null,
@@ -870,7 +885,15 @@ router.post("/:id/registrar-bancarios", authMiddleware, hasRole(["admin", "opera
             sugerencia_aplicada: { tipo: "gasto_admin", destino_id: destino, motivo },
           }, { where: { id: ids }, transaction: t });
         }
-        enganchados += lista.length;
+        // El renglón partido entre gastos: como un enganche "varios", sin una sola columna.
+        if (partidos.length) {
+          await MovimientoBancario.update({
+            estado: "conciliado", gasto_admin_id: null, cheque_id: null, gasto_id: null,
+            conciliado_por_id: req.user?.id ?? null, conciliado_at: new Date(),
+            sugerencia_aplicada: { tipo: "varios", motivo },
+          }, { where: { id: partidos }, transaction: t });
+        }
+        enganchados += destinosDe.size;
       };
       for (const g of elegidos) {
         if (g.accion === "registrar") {
