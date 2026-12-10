@@ -710,7 +710,11 @@ router.put(
         throw e;
       }
       const filasFactura = facturasData ? desglosarFacturas(facturasData, fechaFinal) : null;
-      const resumenFacturas = filasFactura ? resumenDeFacturas(filasFactura) : null;
+      // Sin facturas no hay suma de facturas: la pantalla manda la lista vacía
+      // siempre, y un gasto sin facturas pagado con cheque no se podía editar
+      // («las facturas suman $0 y los cheques se pasan»): en Falube no dejaba
+      // cambiarle el rubro al de Parrot del cheque 16511488 (10/12/2026).
+      const resumenFacturas = filasFactura?.length ? resumenDeFacturas(filasFactura) : null;
 
       // Lo que vale el comprobante, sin lo que quedó a favor con el proveedor,
       // y con quién estaba ese saldo (por si se cambia el proveedor).
