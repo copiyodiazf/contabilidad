@@ -61,7 +61,7 @@ import { pagosEnRangoPorGasto } from "../utils/pagosEnRango.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { ajustarPagosDeChequesDe, registrarPagosDeChequesDebitados } from "../utils/pagosDeCheques.js";
 import { verificarDuplicado, responderSiGastoDuplicado } from "../utils/duplicados.js";
-import { facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, quitarCreditosDelReparto, restaurarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
+import { facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, sincronizarRetirosDelReparto, quitarCreditosDelReparto, restaurarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
 import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import {
   saldosDe, calcularSaldo, pagarAlRegistrar, ajustarPagoAlRegistrar, verificarQueNoExcede, responderSiExceso,
@@ -527,6 +527,11 @@ router.post(
           gastoId: gasto.id, filas: filasReparto, fecha, descripcion,
           usuarioId: req.user?.id ?? null, transaction: t,
         });
+        // Y el material que se llevo un socio: un retiro suyo, no costo.
+        await sincronizarRetirosDelReparto({
+          gastoId: gasto.id, filas: filasReparto, fecha, descripcion, proveedor,
+          usuarioId: req.user?.id ?? null, transaction: t,
+        });
 
         await guardarComprobantes({
           subidas,
@@ -894,6 +899,11 @@ router.put(
           await sincronizarCreditosDelReparto({
             gastoId: gasto.id, filas: filasReparto, fecha: fechaFinal,
             descripcion: datos.descripcion ?? gasto.descripcion,
+            usuarioId: req.user?.id ?? null, transaction: t,
+          });
+          await sincronizarRetirosDelReparto({
+            gastoId: gasto.id, filas: filasReparto, fecha: fechaFinal,
+            descripcion: datos.descripcion ?? gasto.descripcion, proveedor: datos.proveedor ?? gasto.proveedor,
             usuarioId: req.user?.id ?? null, transaction: t,
           });
         }

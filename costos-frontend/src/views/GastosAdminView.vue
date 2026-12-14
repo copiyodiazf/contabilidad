@@ -297,10 +297,11 @@
             <!-- En caución cada factura va a la obra de su póliza: el reparto por factura va siempre. -->
             <label v-if="!esCaucion" class="tilde-reparto">
               <input type="checkbox" v-model="form.reparto_multiple" @change="alCambiarReparto" />
-              <span>Las facturas van a distintos lugares (algunas a obras, otras a la oficina)</span>
+              <span>Las facturas van a distintos lugares (algunas a obras, otras a la oficina o a un socio)</span>
             </label>
             <small v-if="form.reparto_multiple && !esCaucion" style="color: var(--color-text-muted); display:block; margin-bottom:6px;">
-              Cada factura dice si queda en casa central (se prorratea entre las obras activas) o va a una obra.
+              Cada factura dice si queda en casa central (se prorratea entre las obras activas), va a una obra,
+              o es 👤 material que se llevó un socio (un retiro suyo, no costo de la empresa).
               Si una factura se parte, se escribe cuánto va a cada lado.
             </small>
             <small v-if="esCaucion" style="color: var(--color-text-muted);">
@@ -409,6 +410,9 @@
                   <select v-model="f.destino">
                     <option value="">🏢 Casa central / oficina (se prorratea)</option>
                     <option v-for="o in obrasActivas" :key="o.id" :value="o.id">🧱 {{ o.nombre }}</option>
+                    <optgroup v-if="socios.length" label="Retiro de un socio: se llevó el material (no es costo nuestro)">
+                      <option v-for="s in socios" :key="`s${s.id}`" :value="`socio:${s.id}`">👤 Retiro de {{ s.nombre }}</option>
+                    </optgroup>
                   </select>
                 </div>
                 <!-- Una póliza es de una obra: en caución no se parte (salvo una que ya venía partida). -->
@@ -421,6 +425,9 @@
                     <select v-model="pt.destino">
                       <option value="">🏢 Casa central (se prorratea)</option>
                       <option v-for="o in obrasActivas" :key="o.id" :value="o.id">🧱 {{ o.nombre }}</option>
+                      <optgroup v-if="socios.length" label="Retiro de un socio (no es costo nuestro)">
+                        <option v-for="s in socios" :key="`ps${s.id}`" :value="`socio:${s.id}`">👤 Retiro de {{ s.nombre }}</option>
+                      </optgroup>
                     </select>
                     <input type="number" v-model="pt.importe" step="0.01" min="0" placeholder="Importe" />
                     <button type="button" @click="f.partes.splice(j, 1)" class="btn-sm-delete" title="Quitar">✕</button>
@@ -1496,12 +1503,20 @@ export default {
       if ((g?.moneda || "ARS") !== "USD" || !(Number(g.tipo_cambio) > 0) || v === null || v === undefined || v === "") return v;
       return Math.round((Number(v) / Number(g.tipo_cambio)) * 100) / 100;
     },
+    // El destino de la pantalla (id de obra, "oficina", "socio:3" o vacío) → lo que espera el servidor.
+    destinoAdminAlServidor(destino) {
+      const d = String(destino ?? "");
+      if (d.startsWith("socio:")) return { obra_id: null, socio_id: Number(d.slice(6)) };
+      return { obra_id: d === "oficina" || !d ? null : destino };
+    },
     repartoDeFactura(f, g) {
       const filas = (g.reparto || []).filter((x) => Number(x.factura_gasto_id) === Number(f.id));
+      // Entera a un socio (el material que se llevó él).
+      if (f.socio_id) return { destino: `socio:${f.socio_id}`, repartida: false, partes: [] };
       if (f.obra_id || !filas.length) return { destino: f.obra_id || "", repartida: false, partes: [] };
       // La nota de crédito se guarda en negativo (resta a la obra); en la
       // pantalla se muestra y se carga en positivo.
-      const partes = filas.map((x) => ({ destino: x.obra_id, importe: this.aMoneda(Math.abs(Number(x.importe)), g) }));
+      const partes = filas.map((x) => ({ destino: x.socio_id ? `socio:${x.socio_id}` : x.obra_id, importe: this.aMoneda(Math.abs(Number(x.importe)), g) }));
       const estructura = Math.round((Number(f.monto_total) - filas.reduce((s, x) => s + Math.abs(Number(x.importe)), 0)) * 100) / 100;
       if (estructura > 0.009) partes.unshift({ destino: "", importe: this.aMoneda(estructura, g) });
       return { destino: "", repartida: true, partes };
@@ -1598,10 +1613,11 @@ export default {
           : original;
         const { destino, repartida, partes, ...resto } = f;
         if (!this.form.reparto_multiple) return resto;
-        // Casa central es "sin obra": lo que no va a una obra se prorratea.
+        // Casa central es "sin obra": lo que no va a una obra se prorratea. Lo
+        // que se llevó un socio ("socio:3") es un retiro suyo.
         return repartida
-          ? { ...resto, partes: (partes || []).map((pt) => ({ obra_id: pt.destino || null, importe: this.aPesos(pt.importe) })) }
-          : { ...resto, obra_id: destino === "oficina" ? null : (destino || null) };
+          ? { ...resto, partes: (partes || []).map((pt) => ({ ...this.destinoAdminAlServidor(pt.destino), importe: this.aPesos(pt.importe) })) }
+          : { ...resto, ...this.destinoAdminAlServidor(destino) };
       })));
       fd.append("forma_pago", this.form.forma_pago);
       fd.append("periodo", this.form.periodo || "");

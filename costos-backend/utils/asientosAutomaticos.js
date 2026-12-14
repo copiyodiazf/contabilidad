@@ -895,8 +895,11 @@ async function generarDepreciaciones({ desde, hasta, claves, resumen, usuarioId,
 async function generarSocios({ desde, hasta, claves, resumen, usuarioId, transaction }) {
   const b = resumen.socios;
   const movs = await MovimientoSocio.findAll({
-    // El gasto pagado por el socio ya tiene su asiento: el de su pago.
-    where: { fecha: { [Op.between]: [desde, hasta] }, tipo: { [Op.ne]: "gasto_pagado" } },
+    // El gasto pagado por el socio ya tiene su asiento: el de su pago. El
+    // retiro en especie (material de una compra) no movió caja ni banco: la
+    // plata salió con el pago del gasto. Cómo pasarlo de costo a la cuenta del
+    // socio lo define la contadora, como lo comprado para otra empresa.
+    where: { fecha: { [Op.between]: [desde, hasta] }, tipo: { [Op.ne]: "gasto_pagado" }, forma: { [Op.ne]: "en_especie" } },
     include: [{ model: Socio, as: "socio", attributes: ["nombre"] }],
     transaction,
   });

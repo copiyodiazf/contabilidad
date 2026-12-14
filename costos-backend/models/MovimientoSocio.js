@@ -18,6 +18,13 @@ export const TIPOS_MOVIMIENTO_SOCIO = ["retiro", "aporte", "reintegro"];
 export const GASTO_PAGADO = "gasto_pagado";
 export const PRESTAMO_AL_SOCIO = "prestamo_al_socio";
 export const FORMAS_MOVIMIENTO_SOCIO = ["efectivo", "transferencia", "cheque", "echeq"];
+// Un retiro EN ESPECIE: material de una compra de la empresa que se llevó el
+// socio (una factura del gasto, o una parte, con destino "retiro de socio").
+// La plata salió con el pago del gasto, así que este movimiento no mueve la
+// caja: el flujo lo muestra en la porción de ese pago, la conciliación no lo
+// propone y el libro no le hace asiento propio. Lo crea y lo borra el gasto
+// (sincronizarRetirosDelReparto): no se carga ni se corrige desde Socios.
+export const EN_ESPECIE = "en_especie";
 
 const MovimientoSocio = sequelize.define(
   "MovimientoSocio",

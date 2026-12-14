@@ -81,7 +81,8 @@ export function quincenasDelMes(mes, hoy = hoyArgentinaDate()) {
 // Un gasto repartido entre obras (utils/repartoGasto.js) dice todas; uno de
 // casa central es de la oficina, salvo lo que va directo a una obra.
 function obrasDeParte(p) {
-  const deReparto = (rep) => (rep || []).map((x) => x.oficina ? "Oficina" : x.obra?.nombre || (x.cuenta_relacionada_id ? "Otra empresa" : null)).filter(Boolean);
+  const deReparto = (rep) => (rep || []).map((x) => x.oficina ? "Oficina" : x.obra?.nombre
+    || (x.cuenta_relacionada_id ? "Otra empresa" : x.socio_id ? "Retiro de socio" : null)).filter(Boolean);
   if (p.gasto) {
     const rep = deReparto(p.gasto.reparto);
     return rep.length ? rep : [p.gasto.obra?.nombre || "Sin obra"];

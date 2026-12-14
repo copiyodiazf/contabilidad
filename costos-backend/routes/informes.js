@@ -33,7 +33,7 @@ import { authMiddleware } from "./auth.js";
 import { puedeVerCostos, hasRole } from "../middlewares/authorization.js";
 import { partesContadoPorComprobante } from "../utils/pagos.js";
 import { tramosDeCosto, pagosPosterioresPorGasto } from "../utils/costoMensual.js";
-import { dondeTocaLaObra, repartosPorGasto, repartosPorGastoAdmin, porcionesConRubro, facturasConRubro } from "../utils/repartoGasto.js";
+import { dondeTocaLaObra, repartosPorGasto, repartosPorGastoAdmin, porcionesConRubro, facturasConRubro, esAjena } from "../utils/repartoGasto.js";
 import { depreciacionGlobalPorMes } from "../utils/depreciacionBienes.js";
 import { lineasDeCaja, categoriaDeTipo, unMesDespues, avisoPagosSueltos } from "../utils/flujoCajaLineas.js";
 import { finDeMes } from "../utils/inversiones.js";
@@ -225,8 +225,9 @@ router.get("/anual", authMiddleware, puedeVerCostos, async (req, res) => {
             const parte = r2(t.importe * p.porcion);
             if (parte === 0) continue;
             // Lo comprado para otra empresa NO es costo nuestro: sale plata y
-            // queda un crédito. Va al mismo lado que las inversiones.
-            if (esInversion || g.a_cuenta_impuesto || p.cuenta_relacionada_id) {
+            // queda un crédito. Lo que se llevó un socio, tampoco: es un retiro.
+            // Van al mismo lado que las inversiones.
+            if (esInversion || g.a_cuenta_impuesto || esAjena(p)) {
               m.movimientos = r2(m.movimientos + parte);
               const clave = esInversion ? "inversiones" : g.a_cuenta_impuesto ? "a_cuenta" : "movimientos";
               if (cuenta(t.fecha)) fueraDelResultado[clave] = r2(fueraDelResultado[clave] + parte);
@@ -264,11 +265,12 @@ router.get("/anual", authMiddleware, puedeVerCostos, async (req, res) => {
           // el pago de Falube a Sura) no es costo nuestro: es un crédito, y va a
           // movimientos como en los gastos de obra.
           const filas = repartosAdmin.get(g.id) || [];
-          const abrir = facturasRubroAdmin.has(g.id) || filas.some((f) => f.cuenta_relacionada_id);
+          // Lo que se llevó un socio (su retiro en especie), igual.
+          const abrir = facturasRubroAdmin.has(g.id) || filas.some((f) => esAjena(f));
           const todas = abrir ? porcionesConRubro(g, filas, facturasRubroAdmin.get(g.id), true) : null;
-          const deOtraEmpresa = todas ? todas.filter((p) => p.cuenta_relacionada_id).reduce((s, p) => s + p.porcion, 0) : 0;
+          const deOtraEmpresa = todas ? todas.filter((p) => esAjena(p)).reduce((s, p) => s + p.porcion, 0) : 0;
           const partes = todas
-            ? todas.filter((p) => !p.cuenta_relacionada_id).map((p) => ({
+            ? todas.filter((p) => !esAjena(p)).map((p) => ({
                 porcion: p.porcion,
                 info: p.rubro_flujo_id ? rubroDe({ rubro_flujo_id: p.rubro_flujo_id, tipo: g.tipo, subtipo: g.subtipo, categoria: g.categoria }, porId, true) : rubroDe(g, porId, true),
               }))

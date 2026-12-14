@@ -80,7 +80,8 @@
               <td>{{ m.socio?.nombre }}</td>
               <td><span :class="['badge', `b-${m.tipo}`]">{{ TEXTO[m.tipo] }}</span></td>
               <td>
-                {{ labelPago(m.forma) }}
+                <!-- El material que se llevó de una compra: lo arma el gasto (utils/repartoGasto.js). -->
+                {{ m.forma === 'en_especie' ? 'En especie (material de una compra)' : labelPago(m.forma) }}
                 <span v-if="m.cheque_numero" class="sub bloque">
                   N° {{ m.cheque_numero }} · vto {{ formatFecha(m.cheque_fecha_vencimiento) }}
                 </span>
@@ -107,7 +108,7 @@
               </td>
               <td :class="['num', ['aporte', 'gasto_pagado'].includes(m.tipo) ? 'ok' : '']"><strong>$ {{ fmt(m.importe) }}</strong></td>
               <td class="acciones">
-                <template v-if="m.tipo !== 'gasto_pagado' && !m.caja">
+                <template v-if="m.tipo !== 'gasto_pagado' && m.forma !== 'en_especie' && !m.caja">
                   <button v-if="authStore.canModify" class="btn-sm b-edit" @click="editarMovimiento(m)"><i class="fas fa-edit"></i></button>
                   <button v-if="authStore.isAdmin" class="btn-sm b-delete" @click="eliminar(m)"><i class="fas fa-trash"></i></button>
                 </template>

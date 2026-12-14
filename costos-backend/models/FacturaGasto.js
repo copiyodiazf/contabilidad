@@ -46,6 +46,9 @@ const FacturaGasto = sequelize.define(
     // a cada una son filas de gasto_obras. Ver models/GastoObra.js.
     obra_id: { type: DataTypes.INTEGER, allowNull: true },
     cuenta_relacionada_id: { type: DataTypes.INTEGER, allowNull: true },
+    // La factura es material que se llevó un socio: un retiro suyo, no costo
+    // de la empresa (utils/repartoGasto.js, sincronizarRetirosDelReparto).
+    socio_id: { type: DataTypes.INTEGER, allowNull: true },
     // La factura va entera a la oficina (estructura: se reparte entre las
     // obras). En un gasto de casa central es lo que no va a ninguna obra.
     oficina: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },

@@ -24,7 +24,7 @@
 import express from "express";
 import { Op } from "sequelize";
 import Socio from "../models/Socio.js";
-import MovimientoSocio, { TIPOS_MOVIMIENTO_SOCIO, FORMAS_MOVIMIENTO_SOCIO, GASTO_PAGADO, PRESTAMO_AL_SOCIO } from "../models/MovimientoSocio.js";
+import MovimientoSocio, { TIPOS_MOVIMIENTO_SOCIO, FORMAS_MOVIMIENTO_SOCIO, GASTO_PAGADO, PRESTAMO_AL_SOCIO, EN_ESPECIE } from "../models/MovimientoSocio.js";
 import Gasto from "../models/Gasto.js";
 import GastoAdministrativo from "../models/GastoAdministrativo.js";
 import Obra from "../models/Obra.js";
@@ -148,6 +148,9 @@ const incluir = [
 
 // Lo que salió de la caja de un socio se corrige desde la caja: ahí se revisa que alcance.
 const DESDE_LA_CAJA = "Salió de la caja de un socio: se corrige o se borra desde Dinero → Cajas de socios.";
+// El material que se llevó un socio de una compra: lo arma el gasto (la factura
+// que va a "Retiro de socio") y se corrige ahí. Ver utils/repartoGasto.js.
+const DESDE_EL_GASTO = "Es material que se llevó el socio de una compra: se corrige o se saca desde ese gasto, en la factura que va a su retiro.";
 
 router.get("/movimientos", authMiddleware, puedeVerCostos, async (req, res) => {
   try {
@@ -328,6 +331,7 @@ router.put("/movimientos/:id", authMiddleware, adminUOperador, async (req, res) 
     if (mov.tipo === GASTO_PAGADO) {
       return res.status(400).json({ message: "Es un gasto pagado por el socio: se corrige desde el gasto o su pago." });
     }
+    if (mov.forma === EN_ESPECIE) return res.status(400).json({ message: DESDE_EL_GASTO });
     if (mov.caja_id) return res.status(400).json({ message: DESDE_LA_CAJA });
     // El cheque de una rendición sigue siendo un reintegro a ese socio.
     if (mov.rendicion_id && ((req.body.socio_id !== undefined && Number(req.body.socio_id) !== mov.socio_id)
@@ -377,6 +381,7 @@ router.delete("/movimientos/:id", authMiddleware, soloAdmin, async (req, res) =>
     if (mov.tipo === GASTO_PAGADO) {
       return res.status(400).json({ message: "Es un gasto pagado por el socio: se corrige desde el gasto o su pago." });
     }
+    if (mov.forma === EN_ESPECIE) return res.status(400).json({ message: DESDE_EL_GASTO });
     if (mov.caja_id) return res.status(400).json({ message: DESDE_LA_CAJA });
     // Lo mismo que en Rendiciones: el pago de una rendición se saca desde ahí,
     // y un cheque ya debitado es plata que salió (el flujo lo cuenta en su

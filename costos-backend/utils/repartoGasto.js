@@ -21,9 +21,19 @@ import FacturaGasto from "../models/FacturaGasto.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
 import CancelacionImputacion from "../models/CancelacionImputacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import Socio from "../models/Socio.js";
+import MovimientoSocio, { EN_ESPECIE } from "../models/MovimientoSocio.js";
 import { borrarDeudasSinDevoluciones } from "./deudaConDevoluciones.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
+
+/**
+ * ¿Esta porción NO es costo nuestro? Lo comprado para otra empresa (un crédito
+ * con ella) o lo que se llevó un socio (un retiro suyo). Sale plata, pero no es
+ * costo de ninguna obra ni de la oficina: en el flujo y en el informe anual va
+ * a movimientos.
+ */
+export const esAjena = (p) => !!(p?.cuenta_relacionada_id || p?.socio_id);
 
 export class RepartoError extends Error {
   constructor(message) { super(message); this.status = 400; }
@@ -46,7 +56,7 @@ export function responderSiReparto(res, err) {
  */
 export function porcionesDe(gasto, filas = []) {
   const monto = Number(gasto.monto_total ?? gasto.monto ?? 0);
-  const entero = [{ obra_id: gasto.obra_id ?? null, cuenta_relacionada_id: null, importe: r2(monto), porcion: 1 }];
+  const entero = [{ obra_id: gasto.obra_id ?? null, cuenta_relacionada_id: null, socio_id: null, importe: r2(monto), porcion: 1 }];
   if (!filas || filas.length === 0) return entero;
 
   // La proporción sale del reparto, no del monto del gasto: si alguien editó
@@ -57,6 +67,8 @@ export function porcionesDe(gasto, filas = []) {
   return filas.map((f) => ({
     obra_id: f.obra_id ?? null,
     cuenta_relacionada_id: f.cuenta_relacionada_id ?? null,
+    // Lo que se llevó un socio: un retiro suyo, no costo.
+    socio_id: f.socio_id ?? null,
     // La parte que va a la oficina: no es de ninguna obra, es estructura.
     oficina: !!f.oficina,
     factura_gasto_id: f.factura_gasto_id ?? null,
@@ -86,8 +98,8 @@ export function porcionesConRubro(gasto, filas = [], facturas = [], esAdmin = fa
   const monto = Number(gasto.monto ?? gasto.monto_total ?? 0);
   const base = porcionesDeAdmin(gasto, filas).map((p) => ({ ...p, rubro_flujo_id: null, concepto_id: null }));
   if (!rubroDe.size || !(monto > 0)) return base;
-  const directas = base.filter((p) => p.obra_id || p.cuenta_relacionada_id);
-  const oficinaTotal = base.filter((p) => !p.obra_id && !p.cuenta_relacionada_id).reduce((s, p) => s + p.porcion, 0);
+  const directas = base.filter((p) => p.obra_id || esAjena(p));
+  const oficinaTotal = base.filter((p) => !p.obra_id && !esAjena(p)).reduce((s, p) => s + p.porcion, 0);
   // El reparto sin factura (Seguros) es del pago entero: a cada factura le toca
   // su proporción, para que lo que dejan en la oficina no cuente dos veces.
   const sinFactura = (filas || []).filter((x) => x.factura_gasto_id == null).reduce((a, x) => a + Number(x.importe), 0);
@@ -98,11 +110,11 @@ export function porcionesConRubro(gasto, filas = [], facturas = [], esAdmin = fa
       + sinFactura * (s * Number(f.monto_total)) / monto;
     const queda = s * Number(f.monto_total) - enObras;
     if (Math.abs(queda) < 0.005) continue;
-    conRubro.push({ obra_id: null, cuenta_relacionada_id: null, oficina: true, porcion: queda / monto, rubro_flujo_id: f.rubro_flujo_id, concepto_id: f.concepto_id || null });
+    conRubro.push({ obra_id: null, cuenta_relacionada_id: null, socio_id: null, oficina: true, porcion: queda / monto, rubro_flujo_id: f.rubro_flujo_id, concepto_id: f.concepto_id || null });
   }
   const resto = oficinaTotal - conRubro.reduce((a, p) => a + p.porcion, 0);
   const salida = [...directas, ...conRubro];
-  if (Math.abs(resto) > 1e-9) salida.push({ obra_id: null, cuenta_relacionada_id: null, oficina: true, porcion: resto, rubro_flujo_id: null, concepto_id: null });
+  if (Math.abs(resto) > 1e-9) salida.push({ obra_id: null, cuenta_relacionada_id: null, socio_id: null, oficina: true, porcion: resto, rubro_flujo_id: null, concepto_id: null });
   return salida;
 }
 
@@ -119,7 +131,7 @@ export function porcionesConRubro(gasto, filas = [], facturas = [], esAdmin = fa
  * no hace falta: ahí las porciones se suman y la nota ya resta.
  */
 export function netearPorciones(porciones = []) {
-  const clave = (p) => [p.obra_id ?? "", p.cuenta_relacionada_id ?? "", p.oficina ? 1 : 0, p.rubro_flujo_id ?? "", p.concepto_id ?? ""].join("|");
+  const clave = (p) => [p.obra_id ?? "", p.cuenta_relacionada_id ?? "", p.socio_id ?? "", p.oficina ? 1 : 0, p.rubro_flujo_id ?? "", p.concepto_id ?? ""].join("|");
   const grupos = new Map();
   for (const p of porciones) {
     const g = grupos.get(clave(p));
@@ -215,11 +227,12 @@ export function repartoDesdeFacturas(facturas) {
     const s = f.clase === "nota_credito" ? -1 : 1;
     const suyas = f.partes || [];
     if (suyas.length === 0) {
-      if (!f.obra_id && !f.cuenta_relacionada_id && !f.oficina) continue;
+      if (!f.obra_id && !f.cuenta_relacionada_id && !f.socio_id && !f.oficina) continue;
       acumular(partes, {
         obra_id: f.obra_id || null,
         cuenta_relacionada_id: f.cuenta_relacionada_id || null,
-        oficina: !f.obra_id && !f.cuenta_relacionada_id && !!f.oficina,
+        socio_id: f.socio_id || null,
+        oficina: !f.obra_id && !esAjena(f) && !!f.oficina,
         factura_gasto_id: f.id || null,
         importe: s * Number(f.monto_total),
       });
@@ -229,7 +242,8 @@ export function repartoDesdeFacturas(facturas) {
       acumular(partes, {
         obra_id: p.obra_id || null,
         cuenta_relacionada_id: p.cuenta_relacionada_id || null,
-        oficina: !p.obra_id && !p.cuenta_relacionada_id && !!p.oficina,
+        socio_id: p.socio_id || null,
+        oficina: !p.obra_id && !esAjena(p) && !!p.oficina,
         factura_gasto_id: f.id || null,
         importe: s * Number(p.importe),
       });
@@ -240,7 +254,7 @@ export function repartoDesdeFacturas(facturas) {
 
 // Dos renglones de la misma factura para la misma obra son uno solo.
 function acumular(mapa, parte) {
-  const clave = `${parte.obra_id || (parte.oficina ? "of" : "c" + parte.cuenta_relacionada_id)}-${parte.factura_gasto_id || 0}`;
+  const clave = `${parte.obra_id || (parte.oficina ? "of" : parte.socio_id ? "s" + parte.socio_id : "c" + parte.cuenta_relacionada_id)}-${parte.factura_gasto_id || 0}`;
   const previo = mapa.get(clave);
   if (previo) {
     previo.importe = r2(previo.importe + parte.importe);
@@ -259,14 +273,19 @@ function acumular(mapa, parte) {
 
 const vacio = (v) => v === "" || v === null || v === undefined;
 
-// El destino de una factura o de una parte: una obra, otra empresa, o la
-// oficina ("oficina": true, o obra_id "oficina" desde la pantalla).
+// El destino de una factura o de una parte: una obra, otra empresa, un socio
+// que se llevó el material (un retiro suyo), o la oficina ("oficina": true, o
+// obra_id "oficina" desde la pantalla).
 const esOficina = (x) => x?.oficina === true || x?.oficina === "true" || x?.obra_id === "oficina";
 const destinoDe = (x) =>
   esOficina(x) ? { oficina: true }
     : !vacio(x.obra_id) ? { obra_id: Number(x.obra_id) }
       : !vacio(x.cuenta_relacionada_id) ? { cuenta_relacionada_id: Number(x.cuenta_relacionada_id) }
-        : null;
+        : !vacio(x.socio_id) ? { socio_id: Number(x.socio_id) }
+          : null;
+// Cuántos destinos dice a la vez (tiene que ser uno solo).
+const cuantosDestinos = (x) => [!vacio(x.obra_id) && !esOficina(x), !vacio(x.cuenta_relacionada_id), !vacio(x.socio_id)].filter(Boolean).length;
+const claveDestino = (d) => (d.oficina ? "oficina" : d.obra_id ? `o${d.obra_id}` : d.socio_id ? `s${d.socio_id}` : `c${d.cuenta_relacionada_id}`);
 
 /** ¿La factura deja algo en la oficina? (entera, o alguna de sus partes) */
 export function facturaVaALaOficina(f) {
@@ -294,8 +313,8 @@ export function validarReparto(facturas, repartoMultiple) {
 
     // La factura que va entera a una obra: alcanza con decir a cuál.
     if (partes.length === 0) {
-      if (!vacio(f.obra_id) && !vacio(f.cuenta_relacionada_id)) {
-        return `${rotulo} no puede ir a una obra y a otra empresa a la vez.`;
+      if (cuantosDestinos(f) > 1) {
+        return `${rotulo} va a un solo lugar: una obra, otra empresa o un socio. Si se parte, tildá que se reparte.`;
       }
       if (!destinoDe(f)) return `Decí a qué obra (o a la oficina) va ${rotulo}.`;
       continue;
@@ -307,13 +326,13 @@ export function validarReparto(facturas, repartoMultiple) {
     }
     const vistos = new Set();
     for (const [j, p] of partes.entries()) {
-      if (!vacio(p.obra_id) && !vacio(p.cuenta_relacionada_id)) {
-        return `En ${rotulo}, el renglón ${j + 1} no puede ir a una obra y a otra empresa a la vez.`;
+      if (cuantosDestinos(p) > 1) {
+        return `En ${rotulo}, el renglón ${j + 1} va a un solo lugar: una obra, otra empresa o un socio.`;
       }
       const d = destinoDe(p);
       if (!d) return `En ${rotulo}, decí a qué obra (o a la oficina) va el renglón ${j + 1}.`;
       if (!(Number(p.importe) > 0)) return `En ${rotulo}, el renglón ${j + 1} necesita un importe mayor a 0.`;
-      const clave = d.oficina ? "oficina" : d.obra_id ? `o${d.obra_id}` : `c${d.cuenta_relacionada_id}`;
+      const clave = claveDestino(d);
       if (vistos.has(clave)) return `En ${rotulo} hay dos renglones para el mismo destino: sumalos en uno solo.`;
       vistos.add(clave);
     }
@@ -347,8 +366,8 @@ export async function sincronizarReparto({ gastoId, facturas, repartoMultiple, t
 
   if (!repartoMultiple) {
     for (const f of guardadas) {
-      if (f.obra_id || f.cuenta_relacionada_id || f.oficina) {
-        await f.update({ obra_id: null, cuenta_relacionada_id: null, oficina: false }, { transaction });
+      if (f.obra_id || f.cuenta_relacionada_id || f.socio_id || f.oficina) {
+        await f.update({ obra_id: null, cuenta_relacionada_id: null, socio_id: null, oficina: false }, { transaction });
       }
     }
     return [];
@@ -363,6 +382,7 @@ export async function sincronizarReparto({ gastoId, facturas, repartoMultiple, t
     await f.update({
       obra_id: partes.length ? null : (destino.obra_id ?? null),
       cuenta_relacionada_id: partes.length ? null : (destino.cuenta_relacionada_id ?? null),
+      socio_id: partes.length ? null : (destino.socio_id ?? null),
       oficina: partes.length ? false : !!destino.oficina,
     }, { transaction });
 
@@ -372,6 +392,7 @@ export async function sincronizarReparto({ gastoId, facturas, repartoMultiple, t
       monto_total: Number(f.monto_total),
       obra_id: f.obra_id,
       cuenta_relacionada_id: f.cuenta_relacionada_id,
+      socio_id: f.socio_id,
       oficina: f.oficina,
       partes: partes.map((p) => ({ ...destinoDe(p), importe: r2(p.importe) })),
     });
@@ -443,6 +464,53 @@ export async function sincronizarCreditosDelReparto({ gastoId = null, gastoAdmin
   }
 }
 
+/**
+ * El retiro del socio por el material que se llevó de esta compra.
+ *
+ * Pasó en Falube el 14/12/2026: varias facturas de materiales pagadas con un
+ * solo cheque, y una de ellas era material para un socio. Esa parte no es costo
+ * de la empresa: es un retiro suyo (a cuenta de futuras utilidades, como todo
+ * retiro). Antes no había cómo: el retiro se carga en Socios y arma su propio
+ * cheque, y el cheque de la compra no se podía partir entre los gastos y él.
+ *
+ * Es un movimiento de Socios `retiro`, forma `en_especie`, atado al gasto: uno
+ * por socio, con lo que suman sus facturas (o partes). No mueve la caja: la
+ * plata salió con el pago del gasto, y el flujo la muestra en esa porción del
+ * pago como "Retiro de socio". Se crea, se corrige y se borra con el gasto.
+ */
+export async function sincronizarRetirosDelReparto({ gastoId = null, gastoAdminId = null, filas, fecha, descripcion, proveedor, usuarioId, transaction }) {
+  const duenio = gastoAdminId ? { gasto_admin_id: gastoAdminId } : { gasto_id: gastoId };
+  // Una nota de crédito del socio le resta a sus facturas.
+  const porSocio = new Map();
+  for (const f of filas || []) {
+    if (!f.socio_id) continue;
+    porSocio.set(Number(f.socio_id), r2((porSocio.get(Number(f.socio_id)) || 0) + Number(f.importe)));
+  }
+  const existentes = await MovimientoSocio.findAll({ where: { ...duenio, tipo: "retiro", forma: EN_ESPECIE }, transaction });
+  const vivos = new Set();
+  for (const [socioId, importe] of porSocio.entries()) {
+    if (!(importe > 0)) {
+      throw new RepartoError("Lo que va a un socio tiene que sumar más de cero: una nota de crédito no puede ser todo su retiro.");
+    }
+    const socio = await Socio.findByPk(socioId, { transaction });
+    if (!socio) throw new RepartoError("El socio elegido para una parte del gasto no existe.");
+    const texto = `Material de la compra${proveedor ? ` a ${proveedor}` : ""}: ${descripcion || "gasto"}`;
+    const datos = { socio_id: socioId, tipo: "retiro", forma: EN_ESPECIE, fecha, importe, descripcion: texto.slice(0, 300), ...duenio };
+    const previo = existentes.find((m) => Number(m.socio_id) === socioId);
+    if (previo) {
+      await previo.update(datos, { transaction });
+      vivos.add(previo.id);
+    } else {
+      const nuevo = await MovimientoSocio.create({ ...datos, creado_por_id: usuarioId || null }, { transaction });
+      vivos.add(nuevo.id);
+    }
+  }
+  // Se borra del todo: sale del reparto del gasto, que se rehace en cada
+  // corrección. Si fuera a la papelera, mandar el gasto a la papelera poco
+  // después y restaurarlo lo traía de vuelta junto con el de ahora.
+  for (const m of existentes) if (!vivos.has(m.id)) await m.destroy({ force: true, transaction });
+}
+
 // Gasto de obra a la papelera / restaurado: lo que la otra empresa quedó debiendo
 // por su parte lo acompaña. Antes el gasto se borraba y la empresa seguía debiendo
 // una compra que ya no estaba (04/12/2026). Con cobros imputados, no se borra.
@@ -466,6 +534,9 @@ export async function restaurarCreditosDelReparto(duenio, { transaction }) {
 // el gasto de estructura de siempre.
 
 const destinoAdmin = (x) => (!vacio(x?.obra_id) && x.obra_id !== "oficina" && !esOficina(x) ? Number(x.obra_id) : null);
+// Lo que se llevó un socio (14/12/2026): tampoco es estructura, es un retiro suyo.
+const socioAdmin = (x) => (!vacio(x?.socio_id) ? Number(x.socio_id) : null);
+const claveAdmin = (x) => (destinoAdmin(x) ? `o${destinoAdmin(x)}` : socioAdmin(x) ? `s${socioAdmin(x)}` : "estructura");
 
 /** Revisa el reparto de un gasto de oficina. Devuelve el problema, o null. */
 export function validarRepartoAdmin(facturas, repartoMultiple) {
@@ -478,16 +549,22 @@ export function validarRepartoAdmin(facturas, repartoMultiple) {
   for (const [i, f] of lista.entries()) {
     const rotulo = f.nro_comprobante ? `la factura N° ${f.nro_comprobante}` : `la factura ${i + 1}`;
     const partes = Array.isArray(f.partes) ? f.partes : [];
-    if (partes.length === 0) continue; // entera a estructura o a una obra
+    if (partes.length === 0) {
+      // Entera a estructura, a una obra o a un socio: a uno solo.
+      if (destinoAdmin(f) && socioAdmin(f)) return `${rotulo} va a una obra o a un socio, no a los dos.`;
+      continue;
+    }
     if (partes.length < 2) {
       return `${rotulo} está marcada como repartida pero tiene un solo destino. Agregá el otro, o destildala.`;
     }
     const vistos = new Set();
     for (const [j, p] of partes.entries()) {
       if (!(Number(p.importe) > 0)) return `En ${rotulo}, el renglón ${j + 1} necesita un importe mayor a 0.`;
-      const clave = destinoAdmin(p) ?? "estructura";
+      if (destinoAdmin(p) && socioAdmin(p)) return `En ${rotulo}, el renglón ${j + 1} va a una obra o a un socio, no a los dos.`;
+      const clave = claveAdmin(p);
       if (vistos.has(clave)) {
-        return `En ${rotulo} hay dos renglones para ${clave === "estructura" ? "casa central" : "la misma obra"}: sumalos en uno solo.`;
+        const que = clave === "estructura" ? "casa central" : clave.startsWith("s") ? "el mismo socio" : "la misma obra";
+        return `En ${rotulo} hay dos renglones para ${que}: sumalos en uno solo.`;
       }
       vistos.add(clave);
     }
@@ -521,17 +598,23 @@ export async function sincronizarRepartoAdmin({ gastoAdminId, facturas, repartoM
     const enviada = (facturas || [])[i] || {};
     const partes = repartoMultiple && Array.isArray(enviada.partes) ? enviada.partes : [];
     const obraEntera = repartoMultiple && !partes.length ? destinoAdmin(enviada) : null;
-    // En casa central lo que no va a una obra queda en la oficina.
-    const enOficina = !obraEntera && !partes.length;
-    if (Number(f.obra_id || 0) !== Number(obraEntera || 0) || f.cuenta_relacionada_id || !!f.oficina !== enOficina) {
-      await f.update({ obra_id: obraEntera, cuenta_relacionada_id: null, oficina: enOficina }, { transaction });
+    // Entera a un socio: el material que se llevó él (un retiro, no estructura).
+    const socioEntero = repartoMultiple && !partes.length && !obraEntera ? socioAdmin(enviada) : null;
+    // En casa central lo que no va a una obra (ni a un socio) queda en la oficina.
+    const enOficina = !obraEntera && !socioEntero && !partes.length;
+    if (Number(f.obra_id || 0) !== Number(obraEntera || 0) || Number(f.socio_id || 0) !== Number(socioEntero || 0)
+        || f.cuenta_relacionada_id || !!f.oficina !== enOficina) {
+      await f.update({ obra_id: obraEntera, socio_id: socioEntero, cuenta_relacionada_id: null, oficina: enOficina }, { transaction });
     }
     // La nota de crédito le resta a la obra (ver repartoDesdeFacturas).
     const s = f.clase === "nota_credito" ? -1 : 1;
     if (obraEntera) filas.push({ obra_id: obraEntera, factura_gasto_id: f.id, importe: r2(s * f.monto_total) });
+    if (socioEntero) filas.push({ obra_id: null, socio_id: socioEntero, factura_gasto_id: f.id, importe: r2(s * f.monto_total) });
     for (const p of partes) {
       const obra = destinoAdmin(p);
+      const socio = obra ? null : socioAdmin(p);
       if (obra) filas.push({ obra_id: obra, factura_gasto_id: f.id, importe: r2(s * p.importe) });
+      else if (socio) filas.push({ obra_id: null, socio_id: socio, factura_gasto_id: f.id, importe: r2(s * p.importe) });
     }
   }
   if (filas.length) {
@@ -612,12 +695,15 @@ export async function repartosPorGastoAdmin(ids, transaction) {
  */
 export function porcionesDeAdmin(gasto, filas = []) {
   const monto = Number(gasto.monto ?? gasto.monto_total ?? 0);
-  if (!filas || !filas.length || !(monto > 0)) return [{ obra_id: null, cuenta_relacionada_id: null, porcion: 1 }];
-  // Por destino: una obra, u otra empresa (la parte que pagamos por ella).
+  if (!filas || !filas.length || !(monto > 0)) return [{ obra_id: null, cuenta_relacionada_id: null, socio_id: null, porcion: 1 }];
+  // Por destino: una obra, otra empresa (la parte que pagamos por ella) o un
+  // socio (el material que se llevó).
   const porDestino = new Map();
   for (const f of filas) {
-    const clave = f.cuenta_relacionada_id ? `c${f.cuenta_relacionada_id}` : `o${Number(f.obra_id)}`;
-    const d = porDestino.get(clave) || { obra_id: f.cuenta_relacionada_id ? null : Number(f.obra_id), cuenta_relacionada_id: f.cuenta_relacionada_id || null, importe: 0 };
+    const clave = f.cuenta_relacionada_id ? `c${f.cuenta_relacionada_id}` : f.socio_id ? `s${f.socio_id}` : `o${Number(f.obra_id)}`;
+    const d = porDestino.get(clave) || {
+      obra_id: esAjena(f) ? null : Number(f.obra_id), cuenta_relacionada_id: f.cuenta_relacionada_id || null, socio_id: f.socio_id || null, importe: 0,
+    };
     d.importe += Number(f.importe);
     porDestino.set(clave, d);
   }
@@ -627,9 +713,9 @@ export function porcionesDeAdmin(gasto, filas = []) {
   const sumaFilas = [...porDestino.values()].reduce((s, v) => s + v.importe, 0);
   const base = Math.max(monto, sumaFilas);
   const directas = [...porDestino.values()].map((d) => ({
-    obra_id: d.obra_id, cuenta_relacionada_id: d.cuenta_relacionada_id, porcion: Math.min(1, d.importe / base),
+    obra_id: d.obra_id, cuenta_relacionada_id: d.cuenta_relacionada_id, socio_id: d.socio_id, porcion: Math.min(1, d.importe / base),
   }));
   const asignado = directas.reduce((s, d) => s + d.porcion, 0);
   const estructura = Math.max(0, 1 - asignado);
-  return estructura > 1e-9 ? [...directas, { obra_id: null, cuenta_relacionada_id: null, porcion: estructura }] : directas;
+  return estructura > 1e-9 ? [...directas, { obra_id: null, cuenta_relacionada_id: null, socio_id: null, porcion: estructura }] : directas;
 }

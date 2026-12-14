@@ -20,7 +20,7 @@ import Obra from "../models/Obra.js";
 import GastoAdministrativo from "../models/GastoAdministrativo.js";
 import RubroFlujo from "../models/RubroFlujo.js";
 import ConceptoGasto from "../models/ConceptoGasto.js";
-import MovimientoSocio from "../models/MovimientoSocio.js";
+import MovimientoSocio, { EN_ESPECIE } from "../models/MovimientoSocio.js";
 import Socio from "../models/Socio.js";
 import InversionFinanciera from "../models/InversionFinanciera.js";
 import RescateInversion from "../models/RescateInversion.js";
@@ -77,7 +77,7 @@ async function registrosParaPistas(movimientos, enganchado, transaction) {
     Gasto.findAll({ where: { fecha: enRango }, include: [{ model: Obra, as: "obra", required: false, attributes: ["nombre"] }], transaction }),
     GastoAdministrativo.findAll({ where: { fecha: enRango }, transaction }),
     Cheque.findAll({ where: { fecha_vencimiento: enRango, estado: { [Op.notIn]: ["anulado", "rechazado"] } }, transaction }),
-    MovimientoSocio.findAll({ where: { fecha: enRango }, include: [{ model: Socio, as: "socio", attributes: ["nombre", "cuit"] }], transaction }),
+    MovimientoSocio.findAll({ where: { fecha: enRango, forma: { [Op.ne]: EN_ESPECIE } }, include: [{ model: Socio, as: "socio", attributes: ["nombre", "cuit"] }], transaction }),
     ObligacionRelacionada.findAll({ where: { fecha: enRango, tipo: "dinero" }, include: [{ model: CuentaRelacionada, as: "cuenta", attributes: ["nombre", "cuit"] }], transaction }),
     CobroSinImputar.findAll({ where: { fecha: enRango }, transaction }),
     MovimientoFondos.findAll({ where: { fecha: enRango }, transaction }),
@@ -148,8 +148,9 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
     Gasto.findAll({ where: { fecha: enRango, forma_pago: { [Op.notIn]: FORMAS_CON_CHEQUES } }, include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }], transaction }),
     GastoAdministrativo.findAll({ where: { fecha: enRango, forma_pago: { [Op.notIn]: FORMAS_CON_CHEQUES } }, transaction }),
     // Los de socios que mueven plata; los que van con cheque se enganchan por su cheque.
-    // Lo que salió de la caja de un socio no pasó por el banco.
-    MovimientoSocio.findAll({ where: { fecha: enRango, tipo: { [Op.in]: ["retiro", "reintegro", "aporte"] }, forma: { [Op.notIn]: FORMAS_CON_CHEQUES }, caja_id: null }, include: [{ model: Socio, as: "socio", attributes: ["id", "nombre", "cuit"] }], transaction }),
+    // Lo que salió de la caja de un socio no pasó por el banco, ni el material
+    // que se llevó de una compra (salió con el pago de ese gasto).
+    MovimientoSocio.findAll({ where: { fecha: enRango, tipo: { [Op.in]: ["retiro", "reintegro", "aporte"] }, forma: { [Op.notIn]: [...FORMAS_CON_CHEQUES, EN_ESPECIE] }, caja_id: null }, include: [{ model: Socio, as: "socio", attributes: ["id", "nombre", "cuit"] }], transaction }),
     InversionFinanciera.findAll({ where: { fecha_confeccion: enRango }, transaction }),
     // Cada rescate por separado: un fondo se puede rescatar en partes.
     RescateInversion.findAll({ where: { fecha: enRango }, include: [{ model: InversionFinanciera, as: "inversion", required: true }], transaction }),

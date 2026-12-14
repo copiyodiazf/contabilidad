@@ -9,7 +9,7 @@ import { Op } from "sequelize";
 import Pago from "../models/Pago.js";
 import PagoImputacion from "../models/PagoImputacion.js";
 import Socio from "../models/Socio.js";
-import MovimientoSocio, { GASTO_PAGADO } from "../models/MovimientoSocio.js";
+import MovimientoSocio, { GASTO_PAGADO, EN_ESPECIE } from "../models/MovimientoSocio.js";
 import RendicionCaja from "../models/RendicionCaja.js";
 import { verificarRendicionElegible, verificarQueSigueAbierta, resumenDe, RendicionError } from "./rendiciones.js";
 
@@ -138,9 +138,13 @@ export async function sincronizarPagoDeSocio({ duenio, socioId, rendicionId, mon
 }
 
 // Gasto a la papelera / restaurado: los movimientos del socio lo acompañan.
+// Lo que un gasto deja en Socios: lo que pagó el socio de su bolsillo y el
+// material que se llevó un socio de la compra (retiro en especie,
+// utils/repartoGasto.js). Se va a la papelera con el gasto y vuelve con él.
+const DEL_GASTO = { [Op.or]: [{ tipo: GASTO_PAGADO }, { tipo: "retiro", forma: EN_ESPECIE }] };
 export async function quitarMovimientosDeGasto(duenio, { transaction }) {
-  await MovimientoSocio.destroy({ where: { ...duenio, tipo: GASTO_PAGADO }, transaction });
+  await MovimientoSocio.destroy({ where: { ...duenio, ...DEL_GASTO }, transaction });
 }
 export async function restaurarMovimientosDeGasto(duenio, { transaction }) {
-  await MovimientoSocio.restore({ where: { ...duenio, tipo: GASTO_PAGADO }, transaction });
+  await MovimientoSocio.restore({ where: { ...duenio, ...DEL_GASTO }, transaction });
 }

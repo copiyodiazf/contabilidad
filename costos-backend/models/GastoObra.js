@@ -34,6 +34,10 @@ const GastoObra = sequelize.define(
     // y deja un crédito contra esa cuenta.
     obra_id: { type: DataTypes.INTEGER, allowNull: true },
     cuenta_relacionada_id: { type: DataTypes.INTEGER, allowNull: true },
+    // La parte que se llevó un socio (material para él): tampoco es costo de
+    // ninguna obra ni de la oficina. Es un retiro de ese socio, que queda en
+    // Socios como un movimiento "en especie" atado al gasto (14/12/2026).
+    socio_id: { type: DataTypes.INTEGER, allowNull: true },
     // La parte de un gasto de OBRA que va a la oficina: no es costo directo
     // de ninguna obra, es estructura y se prorratea (prorratearPeriodo). En un
     // gasto de casa central no hace falta: lo que no tiene fila ya es estructura.

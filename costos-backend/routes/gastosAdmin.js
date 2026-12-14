@@ -77,7 +77,7 @@ const includeClasificacion = [
 ];
 import upload from "../middlewares/upload.js";
 import GastoObra from "../models/GastoObra.js";
-import { validarRepartoAdmin, sincronizarRepartoAdmin, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, responderSiReparto } from "../utils/repartoGasto.js";
+import { validarRepartoAdmin, sincronizarRepartoAdmin, sincronizarRetirosDelReparto, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, responderSiReparto, esAjena } from "../utils/repartoGasto.js";
 import Gasto from "../models/Gasto.js";
 
 // En casa central, ¿la factura deja algo en la oficina? Lo que no va a una
@@ -215,8 +215,9 @@ function asignacionesDe(gasto, obras, monto = null, filasReparto = null) {
   };
   const nombre = new Map(obras.map((o) => [o.id, o.nombre]));
   for (const p of porcionesDeAdmin(gasto, filasReparto)) {
-    // Lo que se pagó por otra empresa (Seguros) no es costo de ninguna obra: es un crédito.
-    if (p.cuenta_relacionada_id) continue;
+    // Lo que se pagó por otra empresa (Seguros) no es costo de ninguna obra: es
+    // un crédito. Lo que se llevó un socio tampoco: es un retiro suyo.
+    if (esAjena(p)) continue;
     if (p.obra_id) { sumar(p.obra_id, nombre.get(p.obra_id) || `Obra ${p.obra_id}`, total * p.porcion, true); continue; }
     for (const r of reparto) sumar(r.obra_id, r.obra_nombre, total * p.porcion * Number(r.pct), false);
   }
@@ -733,7 +734,12 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
       if (filasFactura) {
         await sincronizarFacturas({ filas: filasFactura, duenio: { gasto_admin_id: g.id }, transaction: t });
       }
-      await sincronizarRepartoAdmin({ gastoAdminId: g.id, facturas: facturasData, repartoMultiple, transaction: t });
+      const filasAdmin = await sincronizarRepartoAdmin({ gastoAdminId: g.id, facturas: facturasData, repartoMultiple, transaction: t });
+      // El material que se llevó un socio: un retiro suyo, no estructura.
+      await sincronizarRetirosDelReparto({
+        gastoAdminId: g.id, filas: filasAdmin, fecha: g.fecha, descripcion: g.descripcion, proveedor: g.proveedor,
+        usuarioId: req.user?.id ?? null, transaction: t,
+      });
 
       if (pagaConCheques(forma_pago) && chequesData.length > 0) {
         await sincronizarCheques({
@@ -1085,7 +1091,11 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
         }
       }
       if (vieneFacturas || req.body.reparto_multiple !== undefined) {
-        await sincronizarRepartoAdmin({ gastoAdminId: gasto.id, facturas: facturasData, repartoMultiple, transaction: t });
+        const filasAdmin = await sincronizarRepartoAdmin({ gastoAdminId: gasto.id, facturas: facturasData, repartoMultiple, transaction: t });
+        await sincronizarRetirosDelReparto({
+          gastoAdminId: gasto.id, filas: filasAdmin, fecha: gasto.fecha, descripcion: gasto.descripcion, proveedor: gasto.proveedor,
+          usuarioId: req.user?.id ?? null, transaction: t,
+        });
       }
 
       if (pagaConCheques(formaFinal)) {

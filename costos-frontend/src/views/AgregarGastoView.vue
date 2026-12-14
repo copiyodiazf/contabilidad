@@ -151,11 +151,12 @@
           <div class="form-group" style="grid-column: 1 / -1;" v-if="!esPersonal">
             <label class="tilde-reparto">
               <input type="checkbox" v-model="form.reparto_multiple" @change="alCambiarReparto" />
-              <span>Las facturas van a distintos lugares (otras obras, la oficina u otra empresa)</span>
+              <span>Las facturas van a distintos lugares (otras obras, la oficina, otra empresa o un socio)</span>
             </label>
             <small v-if="form.reparto_multiple" style="color: var(--color-text-muted); display:block;">
-              Cada factura dice a dónde va: una obra, 🏢 la oficina (se reparte entre las obras, con su propio rubro)
-              u otra empresa. Los cheques y el pago no cambian: el costo se reparte, el cheque queda entero.
+              Cada factura dice a dónde va: una obra, 🏢 la oficina (se reparte entre las obras, con su propio rubro),
+              otra empresa, o 👤 un socio que se llevó ese material (es un retiro suyo, no costo de la empresa).
+              Los cheques y el pago no cambian: el costo se reparte, el cheque queda entero.
             </small>
           </div>
 
@@ -258,7 +259,7 @@
                        title="Lo que la factura suma sin IVA: impuestos al combustible, sellados, tasas, percepciones." />
               </div>
               <div class="form-group" style="margin:0; flex:1 0 220px;" v-if="form.reparto_multiple && !f.repartida">
-                <label>A qué obra va</label>
+                <label>A dónde va</label>
                 <select v-model="f.destino">
                   <option value="">Elegí…</option>
                   <option v-if="puedeIrALaOficina" value="oficina">🏢 Oficina (se reparte entre las obras)</option>
@@ -267,6 +268,9 @@
                   </optgroup>
                   <optgroup label="Otras empresas y UTE (no es costo nuestro)">
                     <option v-for="c in cuentasRelacionadas" :key="`c${c.id}`" :value="`cuenta:${c.id}`">{{ c.nombre }}</option>
+                  </optgroup>
+                  <optgroup v-if="socios.length" label="Retiro de un socio: se llevó el material (no es costo nuestro)">
+                    <option v-for="s in socios" :key="`s${s.id}`" :value="`socio:${s.id}`">👤 Retiro de {{ s.nombre }}</option>
                   </optgroup>
                 </select>
               </div>
@@ -298,6 +302,9 @@
                       </optgroup>
                       <optgroup label="Otras empresas y UTE (no es costo nuestro)">
                         <option v-for="c in cuentasRelacionadas" :key="`pc${c.id}`" :value="`cuenta:${c.id}`">{{ c.nombre }}</option>
+                      </optgroup>
+                      <optgroup v-if="socios.length" label="Retiro de un socio: se llevó el material (no es costo nuestro)">
+                        <option v-for="s in socios" :key="`ps${s.id}`" :value="`socio:${s.id}`">👤 Retiro de {{ s.nombre }}</option>
                       </optgroup>
                     </select>
                     <input type="number" v-model.number="pt.importe" step="0.01" min="0" placeholder="0.00" class="der" />
@@ -1122,6 +1129,8 @@ export default {
       const [tipo, id] = String(x.destino || "").split(":");
       if (tipo === "obra" && id) return { obra_id: Number(id) };
       if (tipo === "cuenta" && id) return { cuenta_relacionada_id: Number(id) };
+      // El material que se llevó un socio: un retiro suyo (utils/repartoGasto.js).
+      if (tipo === "socio" && id) return { socio_id: Number(id) };
       return {};
     },
     // Y al revés, para la edición.
@@ -1129,6 +1138,7 @@ export default {
       if (x.oficina) return "oficina";
       if (x.obra_id) return `obra:${x.obra_id}`;
       if (x.cuenta_relacionada_id) return `cuenta:${x.cuenta_relacionada_id}`;
+      if (x.socio_id) return `socio:${x.socio_id}`;
       return "";
     },
     // El primer problema del reparto, con las mismas palabras que el servidor.

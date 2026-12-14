@@ -21,7 +21,7 @@ import CancelacionRelacionada from "../models/CancelacionRelacionada.js";
 import CancelacionImputacion from "../models/CancelacionImputacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
-import MovimientoSocio from "../models/MovimientoSocio.js";
+import MovimientoSocio, { EN_ESPECIE } from "../models/MovimientoSocio.js";
 import InversionFinanciera from "../models/InversionFinanciera.js";
 import RescateInversion from "../models/RescateInversion.js";
 import { desgloseRescates } from "./inversiones.js";
@@ -162,6 +162,7 @@ export async function lineasDeCaja({ desde, hasta }) {
   // Las facturas con rubro propio (lo que dejan en la oficina).
   const facturasRubro = await facturasConRubro({ gastoIds: idsGasto, adminIds: idsAdmin });
   const nombreCuenta = new Map((await CuentaRelacionada2.findAll({ attributes: ["id", "nombre"], paranoid: false })).map((c) => [c.id, c.nombre]));
+  const nombreSocio = new Map((await Socio.findAll({ attributes: ["id", "nombre"] })).map((s) => [s.id, s.nombre]));
 
   // Cada renglón del informe: categoría + rubro + importe.
   const lineas = [];
@@ -202,17 +203,22 @@ export async function lineasDeCaja({ desde, hasta }) {
       const parte = r2(importe * porcion.porcion);
       if (parte === 0) continue;
       const esDeOtraEmpresa = !!porcion.cuenta_relacionada_id;
+      // El material que se llevó un socio de esta compra: sale con el pago,
+      // pero es un retiro suyo y va con sus retiros (14/12/2026).
+      const esDeSocio = !esDeOtraEmpresa && !!porcion.socio_id;
+      const ajena = esDeOtraEmpresa || esDeSocio;
       const r = porcion.rubro_flujo_id && porId.get(porcion.rubro_flujo_id) ? porId.get(porcion.rubro_flujo_id) : rubro;
       lineas.push({
         fecha: String(fecha).slice(0, 10),
-        categoria: r === rubro ? categoria : r.categoria,
+        categoria: esDeSocio ? "administrativos_financieros" : (r === rubro ? categoria : r.categoria),
         rubro: esDeOtraEmpresa
           ? `Comprado por cuenta de ${nombreCuenta.get(porcion.cuenta_relacionada_id) || "otra empresa"}`
-          : (r === rubro ? nombreRubro : r.nombre),
-        rubro_id: esDeOtraEmpresa ? null : (r?.id || null),
+          : esDeSocio ? `Retiro de socio — ${nombreSocio.get(Number(porcion.socio_id)) || "socio"}`
+            : (r === rubro ? nombreRubro : r.nombre),
+        rubro_id: ajena ? null : (r?.id || null),
         // Retención, percepción o anticipo: sale plata, pero es a cuenta de impuestos.
-        naturaleza: esDeOtraEmpresa ? "movimiento" : (g.a_cuenta_impuesto ? "a_cuenta" : (r?.naturaleza || "gasto")),
-        clasificado: esDeOtraEmpresa ? true : !!r,
+        naturaleza: ajena ? "movimiento" : (g.a_cuenta_impuesto ? "a_cuenta" : (r?.naturaleza || "gasto")),
+        clasificado: ajena ? true : !!r,
         importe: parte,
         obra: porcion.obra_id ? (nombreObra.get(Number(porcion.obra_id)) || (esAdmin ? null : g.obra?.nombre) || null) : null,
         // El informe anual agrupa por obra y por proveedor; el del mes los ignora.
@@ -451,6 +457,9 @@ export async function lineasDeCaja({ desde, hasta }) {
     where: {
       // Un gasto pagado por el socio no movió la caja de la empresa.
       tipo: { [Op.ne]: "gasto_pagado" },
+      // El retiro en especie (material de una compra) ya salió con el pago de
+      // ese gasto: ahí está, en su porción (renglonesDeGasto).
+      forma: { [Op.ne]: EN_ESPECIE },
       [Op.or]: [
         { fecha: { [Op.between]: [desde, hasta] } },
         { cheque_fecha_cobro: { [Op.between]: [desde, hasta] } },
