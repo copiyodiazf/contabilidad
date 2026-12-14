@@ -890,6 +890,8 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
     // Un pago que estaba para repartir (Seguros y pólizas) y ahora tiene sus
     // facturas, cada una con su destino: ya está repartido, por factura.
     if (repartoMultiple && facturasData && gasto.reparto_pendiente) datos.reparto_pendiente = false;
+    // El reparto por factura reemplaza al de Seguros: ya no es por personas.
+    if (repartoMultiple && facturasData && gasto.personas_oficina != null) datos.personas_oficina = null;
     // El rubro propio de cada factura de la oficina.
     try {
       await clasificarFacturas(facturasData, { vaALaOficina: (f) => !repartoMultiple || facturaVaALaOficinaAdmin(f) });

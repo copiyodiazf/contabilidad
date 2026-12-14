@@ -26,6 +26,12 @@
 //
 //   POST /api/seguros/:id/repartir          { partes: [{ obra_id | cuenta_relacionada_id, importe }] }  (el primer reparto)
 //   PUT  /api/seguros/:id/reparto           { partes }                          (corregirlo: pide motivo)
+//     o por cantidad de personas: { por_personas: true, partes: [{ obra_id, personas }], personas_oficina }
+//
+// LA NÓMINA DEL MES (pedido de Aylen, Falube, 14/12/2026): en un mes hay varios
+// pagos porque se van sumando obreros. Se ven juntos y se reparten juntos, cada
+// uno con cuántas personas cubre en cada obra (guardadas en gasto_obras.personas).
+//   POST|PUT /api/seguros/nomina            { pagos: [{ id, partes, personas_oficina }] }
 //
 // FACTURA POR FACTURA (pedido de las contadoras, 03/12/2026). Las facturas de
 // caución llegan en lote, una por póliza, y cada una es de una obra y de uno de
@@ -59,7 +65,7 @@ import { hoyArgentina } from "../utils/fechas.js";
 import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
-import { validarRepartoDirecto, guardarRepartoDirecto, responderSiReparto } from "../utils/repartoGasto.js";
+import { validarRepartoDirecto, guardarRepartoDirecto, responderSiReparto, repartirPorPersonas } from "../utils/repartoGasto.js";
 
 const router = express.Router();
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -101,12 +107,20 @@ function tipoDe(g, rubros) {
 // por factura (ese se cambia desde el gasto, no desde acá).
 function estadoDelReparto(g, filas, obras, cuentas) {
   const monto = r2(g.monto);
-  const partes = (filas || []).map((f) => (f.cuenta_relacionada_id
-    ? { cuenta_relacionada_id: f.cuenta_relacionada_id, empresa: cuentas.get(Number(f.cuenta_relacionada_id)) || "Otra empresa", importe: r2(f.importe) }
-    : { obra_id: f.obra_id, obra: obras.get(Number(f.obra_id)) || `Obra ${f.obra_id}`, importe: r2(f.importe) }));
+  const partes = (filas || []).map((f) => ({
+    ...(f.cuenta_relacionada_id
+      ? { cuenta_relacionada_id: f.cuenta_relacionada_id, empresa: cuentas.get(Number(f.cuenta_relacionada_id)) || "Otra empresa" }
+      : { obra_id: f.obra_id, obra: obras.get(Number(f.obra_id)) || `Obra ${f.obra_id}` }),
+    importe: r2(f.importe),
+    personas: f.personas ?? null,
+  }));
   const asignado = r2(partes.reduce((s, p) => s + p.importe, 0));
   return {
     partes,
+    // Repartido por cantidad de personas (la nómina del mes, 14/12/2026): las de
+    // la oficina; las de cada obra van en su parte.
+    personas_oficina: g.personas_oficina ?? null,
+    por_personas: g.personas_oficina != null || partes.some((p) => p.personas != null),
     a_obras: r2(partes.filter((p) => p.obra_id).reduce((s, p) => s + p.importe, 0)),
     a_otras_empresas: r2(partes.filter((p) => p.cuenta_relacionada_id).reduce((s, p) => s + p.importe, 0)),
     en_oficina: r2(Math.max(0, monto - asignado)),
@@ -252,6 +266,9 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       id: g.id, tipo: tipoDe(g, rubros), fecha: g.fecha, proveedor: g.proveedor, descripcion: g.descripcion, monto: r2(g.monto),
       rubro_flujo_id: g.rubro_flujo_id, rubro: nombreRubro.get(g.rubro_flujo_id) || null,
       periodo: g.periodo || null, forma_pago: g.forma_pago, reparto_pendiente: !!g.reparto_pendiente,
+      // El mes que cubre, para la nómina: el período del pago si lo dice (el de
+      // fin de octubre puede ser el de noviembre), si no el de su fecha.
+      mes: mesDelPago(g),
       // Con qué se pagó: al borrarlo, los cheques reutilizables quedan sueltos.
       cheques: (g.cheques || []).map((c) => ({ numero: c.numero, banco: c.banco, importe: r2(c.importe), queda_suelto: chequeReutilizable(c) })),
       ...estadoDelReparto(g, g.reparto, nombreObra, nombreCuenta),
@@ -285,43 +302,96 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
   }
 });
 
+// ── Repartir un pago ──────────────────────────────────────────────────────
+// Por importe (lo que va a cada obra) o por CANTIDAD DE PERSONAS: el seguro del
+// personal vale lo mismo por persona, así que se dice cuántas hay en cada obra y
+// en la oficina, y la cuenta la hace el servidor (repartirPorPersonas), con los
+// centavos sin que sobre ni falte. Las personas quedan guardadas: la nómina del
+// mes las muestra y se corrigen desde ahí.
+
+const pesos = (n) => `$${Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fechaAR = (f) => String(f || "").slice(0, 10).split("-").reverse().join("/");
+const mesDelPago = (g) => (/^\d{4}-\d{2}$/.test(String(g.periodo || "")) ? g.periodo : String(g.fecha || "").slice(0, 7));
+
+// Lo que mandó la pantalla, listo para guardar: las partes con su importe y las
+// personas de la oficina (null si es por importe), o el problema.
+function partesDelPedido(cuerpo, monto) {
+  const crudas = Array.isArray(cuerpo?.partes) ? cuerpo.partes : [];
+  // Tal como vino: validarRepartoDirecto rechaza el renglón que dice obra y empresa a la vez.
+  const destino = (p) => ({ obra_id: p?.obra_id, cuenta_relacionada_id: p?.cuenta_relacionada_id });
+  if (!cuerpo?.por_personas) {
+    // Un renglón vacío o en cero es "a esta obra no va nada".
+    const partes = crudas.filter((p) => !(p?.importe === "" || p?.importe == null || Number(p.importe) === 0))
+      .map((p) => ({ ...destino(p), importe: p.importe }));
+    return { partes, personasOficina: null, problema: validarRepartoDirecto(partes, monto) };
+  }
+  const cantidad = (v) => (v === "" || v == null ? 0 : Number(v));
+  const mal = (v) => !Number.isInteger(cantidad(v)) || cantidad(v) < 0 || cantidad(v) > 100000;
+  if (crudas.some((p) => mal(p?.personas)) || mal(cuerpo.personas_oficina)) {
+    return { problema: "La cantidad de personas va en números enteros, sin decimales." };
+  }
+  const conPersonas = crudas.filter((p) => cantidad(p?.personas) > 0);
+  const personasOficina = cantidad(cuerpo.personas_oficina);
+  const importes = repartirPorPersonas(monto, conPersonas.map((p, i) => ({ clave: String(i), n: cantidad(p.personas) })), personasOficina);
+  if (!importes) return { problema: "Poné cuántas personas cubre en cada obra (o en la oficina)." };
+  const partes = conPersonas.map((p, i) => ({ ...destino(p), personas: cantidad(p.personas), importe: importes[String(i)] }));
+  return { partes, personasOficina, problema: validarRepartoDirecto(partes, monto) };
+}
+
+// Las obras y las empresas elegidas existen.
+async function problemaDeDestinos(partes) {
+  const ids = partes.filter((p) => !Number(p.cuenta_relacionada_id)).map((p) => Number(p.obra_id));
+  const obras = new Set(ids.length ? (await Obra.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id"] })).map((o) => o.id) : []);
+  if (ids.some((id) => !obras.has(id))) return "Una de las obras elegidas no existe.";
+  const idsCuenta = partes.map((p) => Number(p.cuenta_relacionada_id)).filter(Boolean);
+  const cuentasOk = new Set(idsCuenta.length ? (await CuentaRelacionada.findAll({ where: { id: { [Op.in]: idsCuenta } }, attributes: ["id"] })).map((c) => c.id) : []);
+  if (idsCuenta.some((id) => !cuentasOk.has(id))) return "Una de las empresas elegidas no existe en Deudas y créditos.";
+  return null;
+}
+
+// Por qué este pago no se reparte desde acá, o null.
+function problemaDelPago(g, rubros, primero) {
+  if (!tipoDe(g, rubros)) return { status: 400, message: "Ese gasto no es un seguro ni una póliza de caución: se reparte desde Gastos de la oficina." };
+  if ((g.reparto || []).some((f) => f.factura_gasto_id != null)) {
+    return { status: 409, message: "Este gasto está repartido factura por factura: el reparto se cambia desde el gasto (Gastos de la oficina)." };
+  }
+  if (primero && !g.reparto_pendiente) return { status: 409, message: "Este pago ya está repartido: para cambiarlo, corregí el reparto." };
+  return null;
+}
+
+async function guardarReparto(g, { partes, personasOficina }, usuarioId, t) {
+  // Cambia el costo de las obras en el mes del gasto: ese mes tiene que estar abierto.
+  await verificarPeriodo(g.fecha, t, "el pago es de ese mes");
+  await guardarRepartoDirecto({
+    gastoAdminId: g.id, partes, fecha: g.fecha, descripcion: [g.proveedor, g.descripcion].filter(Boolean).join(" · "),
+    usuarioId, transaction: t,
+  });
+  await g.update({ reparto_pendiente: false, reparto_multiple: false, personas_oficina: personasOficina }, { transaction: t });
+}
+
+async function estadosDe(gastos) {
+  const filas = await GastoObra.findAll({ where: { gasto_admin_id: { [Op.in]: gastos.map((g) => g.id) } }, order: [["id", "ASC"]] });
+  const nombres = new Map((await Obra.findAll({ attributes: ["id", "nombre"] })).map((o) => [o.id, o.nombre]));
+  const cuentas = await nombresDeCuentas();
+  return gastos.map((g) => ({
+    id: g.id, reparto_pendiente: false,
+    ...estadoDelReparto(g, filas.filter((f) => f.gasto_admin_id === g.id), nombres, cuentas),
+  }));
+}
+
 async function repartir(req, res, { primero }) {
   try {
     const g = await GastoAdministrativo.findByPk(req.params.id, { include: [{ model: GastoObra, as: "reparto", required: false }] });
     if (!g) return res.status(404).json({ message: "El pago no existe." });
-    if (!tipoDe(g, await rubrosPorTipo())) {
-      return res.status(400).json({ message: "Ese gasto no es un seguro ni una póliza de caución: se reparte desde Gastos de la oficina." });
-    }
-    if ((g.reparto || []).some((f) => f.factura_gasto_id != null)) {
-      return res.status(409).json({ message: "Este gasto está repartido factura por factura: el reparto se cambia desde el gasto (Gastos de la oficina)." });
-    }
-    if (primero && !g.reparto_pendiente) {
-      return res.status(409).json({ message: "Este pago ya está repartido: para cambiarlo, corregí el reparto." });
-    }
-    // Un renglón vacío o en cero es "a esta obra no va nada".
-    const partes = (Array.isArray(req.body?.partes) ? req.body.partes : [])
-      .filter((p) => !(p?.importe === "" || p?.importe == null || Number(p.importe) === 0));
-    const problema = validarRepartoDirecto(partes, g.monto);
-    if (problema) return res.status(400).json({ message: problema });
-    const ids = partes.filter((p) => !Number(p.cuenta_relacionada_id)).map((p) => Number(p.obra_id));
-    const obras = new Set(ids.length ? (await Obra.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id"] })).map((o) => o.id) : []);
-    if (ids.some((id) => !obras.has(id))) return res.status(400).json({ message: "Una de las obras elegidas no existe." });
-    const idsCuenta = partes.map((p) => Number(p.cuenta_relacionada_id)).filter(Boolean);
-    const cuentasOk = new Set(idsCuenta.length ? (await CuentaRelacionada.findAll({ where: { id: { [Op.in]: idsCuenta } }, attributes: ["id"] })).map((c) => c.id) : []);
-    if (idsCuenta.some((id) => !cuentasOk.has(id))) return res.status(400).json({ message: "Una de las empresas elegidas no existe en Deudas y créditos." });
+    const noVa = problemaDelPago(g, await rubrosPorTipo(), primero);
+    if (noVa) return res.status(noVa.status).json({ message: noVa.message });
+    const pedido = partesDelPedido(req.body, g.monto);
+    if (pedido.problema) return res.status(400).json({ message: pedido.problema });
+    const destinoMalo = await problemaDeDestinos(pedido.partes);
+    if (destinoMalo) return res.status(400).json({ message: destinoMalo });
 
-    await sequelize.transaction(async (t) => {
-      // Cambia el costo de las obras en el mes del gasto: ese mes tiene que estar abierto.
-      await verificarPeriodo(g.fecha, t, "el pago es de ese mes");
-      await guardarRepartoDirecto({
-        gastoAdminId: g.id, partes, fecha: g.fecha, descripcion: [g.proveedor, g.descripcion].filter(Boolean).join(" · "),
-        usuarioId: req.user?.id, transaction: t,
-      });
-      if (g.reparto_pendiente || g.reparto_multiple) await g.update({ reparto_pendiente: false, reparto_multiple: false }, { transaction: t });
-    });
-    const filas = await GastoObra.findAll({ where: { gasto_admin_id: g.id } });
-    const nombres = new Map((await Obra.findAll({ attributes: ["id", "nombre"] })).map((o) => [o.id, o.nombre]));
-    res.json({ id: g.id, reparto_pendiente: false, ...estadoDelReparto(g, filas, nombres, await nombresDeCuentas()) });
+    await sequelize.transaction((t) => guardarReparto(g, pedido, req.user?.id, t));
+    res.json((await estadosDe([g]))[0]);
   } catch (e) {
     if (responderSiPeriodoCerrado(res, e)) return;
     if (responderSiReparto(res, e)) return;
@@ -332,6 +402,60 @@ async function repartir(req, res, { primero }) {
 
 router.post("/:id/repartir", authMiddleware, hasRole(["admin", "operator"]), (req, res) => repartir(req, res, { primero: true }));
 router.put("/:id/reparto", authMiddleware, hasRole(["admin", "operator"]), (req, res) => repartir(req, res, { primero: false }));
+
+// ── La nómina del mes (pedido de Aylen, Falube, 14/12/2026) ──────────────
+// En un mes hay varios pagos a la aseguradora: el del mes y uno más cada vez
+// que se suman obreros. La pantalla los muestra juntos, uno al lado del otro, y
+// en cada uno se pone cuántas personas cubre en cada obra (y en la oficina).
+// Se guardan todos juntos, cada uno con su propio reparto por personas.
+//   POST /api/seguros/nomina   { pagos: [{ id, partes: [{ obra_id | cuenta_relacionada_id, personas }], personas_oficina }] }
+//        (pagos sin repartir todavía)
+//   PUT  /api/seguros/nomina   lo mismo, si alguno ya estaba repartido: es una corrección y pide motivo.
+async function guardarNomina(req, res, { primero }) {
+  try {
+    const lista = Array.isArray(req.body?.pagos) ? req.body.pagos : [];
+    if (!lista.length) return res.status(400).json({ message: "No hay ningún pago con personas para repartir." });
+    const ids = lista.map((p) => Number(p?.id));
+    if (ids.some((id) => !(id > 0)) || new Set(ids).size !== ids.length) {
+      return res.status(400).json({ message: "La lista de pagos vino mal: cada pago tiene que ir una sola vez." });
+    }
+    const rubros = await rubrosPorTipo();
+    const gastos = await GastoAdministrativo.findAll({ where: { id: { [Op.in]: ids } }, include: [{ model: GastoObra, as: "reparto", required: false }] });
+    const porId = new Map(gastos.map((g) => [g.id, g]));
+    const preparados = [];
+    for (const item of lista) {
+      const g = porId.get(Number(item.id));
+      if (!g) return res.status(404).json({ message: "Uno de los pagos ya no existe: actualizá la pantalla." });
+      const cual = `El pago del ${fechaAR(g.fecha)} (${pesos(g.monto)})`;
+      if (tipoDe(g, rubros) !== "seguros") return res.status(400).json({ message: `${cual} no es un seguro del personal: se reparte por importe.` });
+      const noVa = problemaDelPago(g, rubros, false);
+      if (noVa) return res.status(noVa.status).json({ message: `${cual}: ${noVa.message}` });
+      if (primero && !g.reparto_pendiente) {
+        return res.status(409).json({ message: `${cual} ya estaba repartido: cambiarlo es una corrección y pide el motivo.` });
+      }
+      const pedido = partesDelPedido({ ...item, por_personas: true }, g.monto);
+      if (pedido.problema) return res.status(400).json({ message: `${cual}: ${pedido.problema}` });
+      const destinoMalo = await problemaDeDestinos(pedido.partes);
+      if (destinoMalo) return res.status(400).json({ message: `${cual}: ${destinoMalo}` });
+      preparados.push({ g, pedido });
+    }
+    await sequelize.transaction(async (t) => {
+      for (const { g, pedido } of preparados) await guardarReparto(g, pedido, req.user?.id, t);
+    });
+    const n = preparados.length;
+    res.json({
+      message: `Nómina guardada: ${n === 1 ? "el pago quedó repartido" : `los ${n} pagos quedaron repartidos`} entre las obras.`,
+      pagos: await estadosDe(preparados.map((x) => x.g)),
+    });
+  } catch (e) {
+    if (responderSiPeriodoCerrado(res, e)) return;
+    if (responderSiReparto(res, e)) return;
+    console.error(e);
+    res.status(500).json({ message: "Error al guardar la nómina" });
+  }
+}
+router.post("/nomina", authMiddleware, hasRole(["admin", "operator"]), (req, res) => guardarNomina(req, res, { primero: true }));
+router.put("/nomina", authMiddleware, hasRole(["admin", "operator"]), (req, res) => guardarNomina(req, res, { primero: false }));
 
 // Borrar un pago de caución, para volver a cargarlo como lote de facturas.
 router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {

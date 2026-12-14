@@ -1767,6 +1767,8 @@ export default {
       if (q.rubro_id && this.catalogo.some((x) => x.id === Number(q.rubro_id))) this.form.rubro_flujo_id = Number(q.rubro_id);
       // Desde Gastos → Seguros: el pago se reparte entre las obras después.
       if (q.reparto_pendiente) this.form.reparto_pendiente = true;
+      // Desde la nómina del mes de Seguros: el mes que cubre el pago.
+      if (/^\d{4}-\d{2}$/.test(String(q.periodo || ""))) this.form.periodo = String(q.periodo);
       // Desde Pólizas de caución: un lote de facturas, cada una con su póliza y su obra.
       if (q.caucion) this.form.caucion = true;
       this.modalAgregar = true;

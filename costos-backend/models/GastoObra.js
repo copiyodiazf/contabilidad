@@ -44,6 +44,9 @@ const GastoObra = sequelize.define(
     oficina: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
 
     importe: { type: DataTypes.DECIMAL(15, 2), allowNull: false },
+    // Un pago de seguro repartido por cantidad de personas: cuántas de esta obra
+    // cubre (Gastos → Seguros, la nómina del mes; 14/12/2026). Null: por importe.
+    personas: { type: DataTypes.INTEGER, allowNull: true },
 
     // De qué factura del gasto sale esta parte. Una factura que va entera a
     // una obra deja una fila; una que se reparte deja una por obra.

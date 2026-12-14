@@ -669,11 +669,41 @@ export async function guardarRepartoDirecto({ gastoAdminId, partes, fecha, descr
   await GastoObra.destroy({ where: { gasto_admin_id: gastoAdminId }, transaction });
   const filas = (partes || []).map((p) => {
     const cuenta = Number(p.cuenta_relacionada_id) || null;
-    return { gasto_admin_id: gastoAdminId, obra_id: cuenta ? null : Number(p.obra_id), cuenta_relacionada_id: cuenta, importe: r2(p.importe), factura_gasto_id: null };
+    const personas = Number.isInteger(Number(p.personas)) && Number(p.personas) > 0 ? Number(p.personas) : null;
+    return { gasto_admin_id: gastoAdminId, obra_id: cuenta ? null : Number(p.obra_id), cuenta_relacionada_id: cuenta, importe: r2(p.importe), personas, factura_gasto_id: null };
   });
   for (const f of filas) await GastoObra.create(f, { transaction });
   await sincronizarCreditosDelReparto({ gastoAdminId, filas, fecha, descripcion, usuarioId, transaction, prefijo: "Pagado por cuenta de" });
   return filas;
+}
+
+/**
+ * Un pago repartido por CANTIDAD DE PERSONAS (el seguro del personal: cada
+ * persona vale lo mismo). `personas`: [{ clave, n }] de las obras y otras
+ * empresas; `personasOficina`: las de la oficina. Devuelve { clave → importe },
+ * con "oficina" si tiene personas, y entre todos suman el pago al centavo: se
+ * reparte en centavos enteros y los que sobran van, de a uno, a los que más
+ * perdieron al redondear. Antes el centavo quedaba suelto y la contadora de
+ * Falube cargó un gasto de $0,01 para que cerrara con el banco. Null si no hay
+ * ninguna persona. LA MISMA CUENTA está en el front (utils/repartoPersonas.js,
+ * para mostrarla antes de guardar): si se cambia una, cambiar la otra.
+ */
+export function repartirPorPersonas(monto, personas = [], personasOficina = 0) {
+  const items = (personas || []).filter((p) => Number(p.n) > 0).map((p) => ({ clave: p.clave, n: Number(p.n) }));
+  if (Number(personasOficina) > 0) items.push({ clave: "oficina", n: Number(personasOficina) });
+  const total = items.reduce((s, x) => s + x.n, 0);
+  if (!(total > 0)) return null;
+  const centavos = Math.round(Number(monto) * 100);
+  let asignados = 0;
+  for (const x of items) {
+    const exacto = (centavos * x.n) / total;
+    x.c = Math.floor(exacto);
+    x.resto = exacto - x.c;
+    asignados += x.c;
+  }
+  const orden = [...items].sort((a, b) => b.resto - a.resto || b.n - a.n);
+  for (let i = 0, faltan = centavos - asignados; faltan > 0; i++, faltan--) orden[i % orden.length].c++;
+  return Object.fromEntries(items.map((x) => [x.clave, x.c / 100]));
 }
 
 /** Map gasto_admin_id → filas de reparto. */

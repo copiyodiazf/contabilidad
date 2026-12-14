@@ -99,6 +99,10 @@ const GastoAdministrativo = sequelize.define(
     // routes/seguros.js): se registra cuando sale y se reparte después. Mientras
     // tanto es estructura, como cualquier gasto de oficina.
     reparto_pendiente: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    // Repartido por cantidad de personas: las de la oficina, el galpón y los
+    // supervisores (las de cada obra están en su fila de gasto_obras). Null: el
+    // reparto es por importe, o no se repartió.
+    personas_oficina: { type: DataTypes.INTEGER, allowNull: true },
     tipo_cambio: { type: DataTypes.DECIMAL(14, 4), allowNull: true },
     monto_moneda: { type: DataTypes.DECIMAL(15, 2), allowNull: true },
   },
