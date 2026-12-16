@@ -185,6 +185,7 @@ const PUNTOS = {
   mismoConcepto: 30,
   unicoIngreso: 30,         // un solo registro de ese importe: el mismo día si salió plata, a ≤ 3 días si entró
   chequeDepositadoDespues: 15, // un cheque con su número, debitado hasta 150 días después de su fecha
+  parDeCertificado: 40,     // dos créditos que son el cobro y la devolución del fondo de reparo de un certificado
   centavos: 5,              // se resta: difiere en centavos (TOLERANCIA_CENTAVOS)
 };
 
@@ -712,6 +713,42 @@ export function pistasPara(movimiento, todos = []) {
   return pistas;
 }
 
+// ── Un certificado cobrado en dos transferencias ─────────────────────────
+// El certificado se carga por el total que entró, con la devolución del fondo
+// de reparo como una parte (`devolucion_fondo_reparo`), pero el banco lo paga
+// en dos créditos el mismo día: el cobro y la devolución. Ninguno de los dos
+// tiene el importe del certificado, así que el motor no proponía nada y la
+// contadora veía $ 93 M "a solucionar" que el flujo sí tenía (MDF, BSE de
+// septiembre: el certificado N° 1 del Jardín 12, $ 93.375.325,72 + $ 9.671.339,18
+// el 02/09). Se propone el mismo certificado para los dos, cada uno por su parte.
+// Solo si cada parte aparece una vez, hasta 3 días de la fecha de cobro.
+function certificadosEnDosPartes(movimientos, candidatos, usados, excluir) {
+  const def = POR_TIPO.certificado;
+  const pendientes = movimientos.filter((m) => m.estado !== "conciliado" && m.estado !== "ignorado" && !excluir.has(m.id) && Number(m.importe) > 0);
+  const igual = (m, x) => Math.abs(r2(Number(m.importe)) - x) < MISMO_IMPORTE;
+  const tomados = new Set();
+  const pares = [];
+  for (const c of candidatos.certificados || []) {
+    const monto = r2(Math.abs(Number(c.monto) || 0));
+    const devolucion = r2(Number(c.devolucion_fondo_reparo) || 0);
+    if (!(devolucion > 0) || devolucion >= monto - MISMO_IMPORTE || usado(def, c, usados)) continue;
+    // Con una de las partes ya enganchada, lo que queda libre es la otra y la
+    // propuesta de siempre la encuentra por su importe.
+    if (Math.abs(libre(def, c, usados) - monto) >= MISMO_IMPORTE) continue;
+    const cobro = r2(monto - devolucion);
+    const cerca = (m) => !tomados.has(m.id) && (diasEntre(m.fecha, def.fecha(c)) ?? 99) <= 3;
+    const deCobro = pendientes.filter((m) => cerca(m) && igual(m, cobro));
+    const deDevolucion = pendientes.filter((m) => cerca(m) && igual(m, devolucion));
+    if (deCobro.length !== 1 || deDevolucion.length !== 1) continue;
+    tomados.add(deCobro[0].id); tomados.add(deDevolucion[0].id);
+    pares.push({ c, partes: [
+      { m: deCobro[0], importe: cobro, texto: `el cobro del certificado ($ ${fmt(monto)}) sin la devolución del fondo de reparo ($ ${fmt(devolucion)}), que entró aparte` },
+      { m: deDevolucion[0], importe: devolucion, texto: `la devolución del fondo de reparo del certificado, que entró aparte del cobro ($ ${fmt(cobro)})` },
+    ] });
+  }
+  return pares;
+}
+
 export function proponerLote(movimientos, candidatos, yaOcupados = {}, { cuitEmpresa } = {}) {
   const seAnulan = movimientosQueSeAnulan(movimientos);
   const porId = new Map(movimientos.map((m) => [m.id, m]));
@@ -723,6 +760,29 @@ export function proponerLote(movimientos, candidatos, yaOcupados = {}, { cuitEmp
   };
 
   const resultado = new Map();
+  // Antes que nada, los certificados que el banco pagó en dos créditos: si cada
+  // crédito fuera por su lado, ninguno encontraría el certificado.
+  for (const { c, partes } of certificadosEnDosPartes(movimientos, candidatos, usados, seAnulan)) {
+    const def = POR_TIPO.certificado;
+    // Lo que sí tiene el importe justo (un cobro sin obra, otro certificado)
+    // sigue a la vista como alternativa, y entonces no es seguro.
+    const otras = partes.map((x) => proponer(x.m, candidatos, usados));
+    const compite = otras.some((p) => p.sugerencia);
+    for (const [i, x] of partes.entries()) {
+      const f = puntosPorFecha(diasEntre(x.m.fecha, def.fecha(c)));
+      let puntos = f.puntos + PUNTOS.parDeCertificado;
+      const motivos = ["importe exacto", x.texto];
+      if (f.motivo) motivos.push(f.motivo);
+      if (compite) { puntos = Math.min(puntos, UMBRAL_ALTA - 1); motivos.push("ojo: hay otro registro por el mismo importe"); }
+      const sugerencia = {
+        tipo: "certificado", destino_id: c.id, etiqueta: def.etiqueta(c), detalle: def.detalle(c), importe: x.importe,
+        fecha: def.fecha(c), puntos, confianza: confianzaDe(puntos), motivo: motivos.join("; "), coincidencia: coincidenciaDe(puntos), parte_de_certificado: true,
+      };
+      const alternativas = [otras[i].sugerencia, ...otras[i].alternativas].filter(Boolean).slice(0, 4);
+      resultado.set(x.m.id, { movimiento_id: x.m.id, gasto_bancario: null, es_ingreso: true, sugerencia, alternativas, contraparte: otras[i].contraparte });
+    }
+    reservar({ tipo: "certificado", destino_id: c.id }, !compite);
+  }
   // Dos pasadas: primero se reservan los enganches indiscutibles (el N° de
   // cheque o el CUIT figuran en el extracto), y recién después se reparten los
   // dudosos. Sin esto, un movimiento ambiguo que se procesa antes se queda con

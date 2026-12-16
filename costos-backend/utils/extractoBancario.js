@@ -488,21 +488,33 @@ export async function leerConClaude(buffer, mimetype) {
     const partes = partesDeContenido(buffer, mimetype);
     partes.push({ type: "text", text: PROMPT });
 
-    const r = await getClient().messages.create({
+    // El modelo razona antes de contestar, y el razonamiento cuenta dentro de
+    // max_tokens. Con un resumen escaneado se pasaba los 16.000 tokens pensando y
+    // no llegaba a escribir los movimientos: "formato no válido" (la contadora, Galicia
+    // de abril, 16/12/2026). Leer una tabla no necesita mucho razonamiento
+    // (effort "low"), y con más lugar para contestar la respuesta va en partes
+    // (stream), así un resumen largo no se corta por tiempo.
+    const r = await getClient().messages.stream({
       model: MODELO,
-      max_tokens: 16000,
+      max_tokens: 48000,
+      output_config: { effort: "low" },
       messages: [{ role: "user", content: partes }],
-    });
+    }).finalMessage();
 
-    const texto = r.content?.[0]?.text || "";
+    if (r.stop_reason === "refusal") return { ok: false, razon: "La IA no quiso leer el documento" };
+    // La respuesta puede empezar con bloques de razonamiento: se toma el texto.
+    const texto = (r.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
     const json = texto.match(/\{[\s\S]*\}/);
-    if (!json) return { ok: false, razon: "El lector no devolvió un resultado con formato válido" };
+    if (!json) {
+      return { ok: false, razon: r.stop_reason === "max_tokens" ? "La lectura de la IA quedó cortada (el resumen es muy largo): subilo en partes o en CSV/Excel" : "El lector no devolvió un resultado con formato válido" };
+    }
 
     const p = JSON.parse(json[0]);
     return {
       ok: true,
       origen: "claude",
-      banco: p.banco || null,
+      // "Banco Galicia" → "Galicia": con ese nombre se empalma con el resumen anterior.
+      banco: bancoDeNombre(p.banco) || p.banco || null,
       cuenta: p.cuenta || null,
       periodo_desde: aFechaISO(p.periodo_desde),
       periodo_hasta: aFechaISO(p.periodo_hasta),
