@@ -187,6 +187,20 @@ export function leerLibro(buffer) {
   return hojas;
 }
 
+// Si casi todos los renglones con algo son UNA celda con tabulaciones adentro,
+// es un texto pegado: se parte cada uno en sus columnas. Si no, null.
+export function desplegarPegado(filas) {
+  const llenas = (f) => (f || []).filter((c) => String(c ?? "").trim() !== "");
+  const conDatos = (filas || []).filter((f) => llenas(f).length > 0);
+  if (conDatos.length < 2) return null;
+  const pegados = conDatos.filter((f) => llenas(f).length === 1 && String(llenas(f)[0]).includes("\t"));
+  if (pegados.length < conDatos.length * 0.8) return null;
+  return filas.map((f) => {
+    const l = llenas(f);
+    return l.length === 1 && String(l[0]).includes("\t") ? String(l[0]).split("\t").map((x) => x.trim()) : f;
+  });
+}
+
 function leerHoja(hoja) {
   if (!hoja) return { ok: false, razon: "La planilla no tiene hojas" };
   // Un CSV (o el "xls" que algunos bancos exportan como HTML) es texto: si se
@@ -216,8 +230,14 @@ function leerHoja(hoja) {
   //               que aNumero() sabe interpretar bien en los dos formatos.
   //
   // Entonces: fechas del crudo, importes del texto.
-  const crudo = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "", raw: true });
-  const texto = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "", raw: false });
+  let crudo = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "", raw: true });
+  let texto = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "", raw: false });
+  // El extracto PEGADO en una planilla: cada renglón entero en una sola celda,
+  // con las columnas separadas por tabulaciones. Así arma la contadora de MDF el
+  // «extracto agosto.xltx» (16/12/2026). Se despliega en columnas y se lee igual
+  // que el CSV del banco (los importes vienen como texto: "$ 105.688,06").
+  const desplegado = desplegarPegado(texto);
+  if (desplegado) { texto = desplegado; crudo = desplegado; }
 
   const cab = detectarColumnas(texto);
   if (!cab) {
@@ -603,7 +623,8 @@ export async function parsearExtracto(buffer, mimetype, nombre = "") {
   }
 
   const esPlanilla =
-    /\.(xlsx|xls|csv)$/i.test(nombre) ||
+    // .xltx/.xltm: un MODELO de Excel (la contadora de MDF guarda así los extractos).
+    /\.(xlsx|xls|csv|xltx|xltm|xlsm)$/i.test(nombre) ||
     String(mimetype || "").includes("spreadsheet") ||
     String(mimetype || "").includes("excel") ||
     String(mimetype || "").includes("csv");

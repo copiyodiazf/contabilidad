@@ -12,6 +12,11 @@ const permitidos = [
   "application/pdf",
   "application/vnd.ms-excel",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  // El modelo de Excel (.xltx) y los libros con macros: por dentro son lo mismo
+  // (la contadora de MDF guarda así los extractos, 16/12/2026).
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+  "application/vnd.ms-excel.sheet.macroenabled.12",
+  "application/vnd.ms-excel.template.macroenabled.12",
   "text/csv",
   "application/csv",
   "text/plain",
@@ -24,7 +29,7 @@ const uploadExtracto = multer({ defParamCharset: "utf8",
   fileFilter: (req, file, cb) => {
     // Algunos navegadores mandan los .csv con mimetype vacío o raro: si la
     // extensión es la correcta, se acepta igual.
-    const porExtension = /\.(pdf|xlsx|xls|csv|txt|jpg|jpeg|png|webp)$/i.test(file.originalname || "");
+    const porExtension = /\.(pdf|xlsx|xls|xltx|xltm|xlsm|csv|txt|jpg|jpeg|png|webp)$/i.test(file.originalname || "");
     if (permitidos.includes(file.mimetype) || porExtension) return cb(null, true);
     cb(Object.assign(new Error("Tipo de archivo no permitido. Subí el resumen en PDF, Excel, CSV o una foto."), { status: 400 }));
   },

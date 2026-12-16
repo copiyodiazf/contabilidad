@@ -19,7 +19,7 @@
     <div v-if="!detalle" class="card" style="margin-bottom:14px;">
       <div class="card-title">Subir un resumen</div>
       <div class="subir">
-        <input ref="archivo" type="file" multiple accept=".pdf,.xlsx,.xls,.csv,.jpg,.jpeg,.png,.webp" @change="elegirArchivo" />
+        <input ref="archivo" type="file" multiple accept=".pdf,.xlsx,.xls,.xltx,.xltm,.xlsm,.csv,.jpg,.jpeg,.png,.webp" @change="elegirArchivo" />
         <input v-if="archivosElegidos.length <= 1" type="text" v-model="banco" placeholder="Banco (opcional)" class="campo-banco" />
         <button @click="subir" class="btn-action" :disabled="!archivosElegidos.length || subiendo">
           <span v-if="subiendo"><i class="fas fa-spinner fa-spin"></i> Leyendo el resumen...</span>
