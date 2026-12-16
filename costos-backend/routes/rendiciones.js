@@ -30,7 +30,7 @@ import { validar, esFecha, esMonto, enLista, soloCampos } from "../utils/validac
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { hoyArgentina } from "../utils/fechas.js";
 import { resumirRendiciones, resumenDe, proximoNumero, ESTADOS_RENDICION } from "../utils/rendiciones.js";
-import { reglas, datosCheque, sincronizarChequeSocio, ChequeDuplicado } from "./socios.js";
+import { reglas, datosCheque, sincronizarChequeSocio, ChequeDuplicado, ChequeSocioError } from "./socios.js";
 import { ChequeraError } from "../utils/chequeras.js";
 
 const router = express.Router();
@@ -50,6 +50,7 @@ const reglasPeriodo = (desde, hasta) => [
 function responderError(res, e, texto) {
   if (responderSiPeriodoCerrado(res, e)) return;
   if (e instanceof ChequeDuplicado) return res.status(409).json({ message: e.message, codigo: "CHEQUE_DUPLICADO" });
+  if (e instanceof ChequeSocioError) return res.status(400).json({ message: e.message });
   if (e instanceof ChequeraError) return res.status(400).json({ message: e.message, codigo: e.codigo });
   console.error(texto, e);
   res.status(500).json({ message: texto });

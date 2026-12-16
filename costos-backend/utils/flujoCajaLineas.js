@@ -467,25 +467,39 @@ export async function lineasDeCaja({ desde, hasta }) {
     },
     include: [
       { model: Socio, as: "socio", attributes: ["nombre"] },
-      { model: Cheque, as: "cheque", required: false, where: { estado: { [Op.ne]: "rechazado" } } },
+      { model: Cheque, as: "cheques", required: false, attributes: ["id"] },
     ],
   })).filter((m) => {
     if (m.forma !== "cheque" && m.forma !== "echeq") return enMes(m.fecha);
-    if (m.cheque) return m.cheque.estado === "pagado" && enMes(m.cheque.fecha_pago);
+    // Los cheques que emitió la empresa salen abajo, cada uno en su débito.
+    if (m.cheques?.length) return false;
+    // El cheque que recibió (préstamo del socio): cuando se cobró.
     return enMes(m.cheque_fecha_cobro);
   });
-  // Los cheques emitidos que se debitaron este mes pero el movimiento es de otro.
+  // Los cheques de socios debitados en el período, cada uno en su fecha y por
+  // su importe: un retiro puede salir en varios cheques que se debitan en meses
+  // distintos (Falube, 16/12/2026). El de una rendición de caja es uno solo y
+  // se abre en los gastos del folio (más abajo), con el movimiento entero.
   const chequesSocios = await Cheque.findAll({
     where: { movimiento_socio_id: { [Op.ne]: null }, estado: "pagado", fecha_pago: { [Op.between]: [desde, hasta] } },
     include: [{ model: MovimientoSocio, as: "movimientoSocio", include: [{ model: Socio, as: "socio", attributes: ["nombre"] }] }],
   });
-  const yaEstan = new Set(movSocios.map((m) => m.id));
+  const deRendicionYa = new Set();
   for (const ch of chequesSocios) {
-    if (ch.movimientoSocio && !yaEstan.has(ch.movimientoSocio.id)) {
+    const mov = ch.movimientoSocio;
+    if (!mov || mov.tipo === "gasto_pagado" || mov.forma === EN_ESPECIE) continue;
+    if (mov.rendicion_id) {
+      if (deRendicionYa.has(mov.id)) continue;
+      deRendicionYa.add(mov.id);
       // Con su cheque, para que la fecha de caja sea la del débito.
-      ch.movimientoSocio.cheque = ch;
-      movSocios.push(ch.movimientoSocio);
+      mov.cheque = ch;
+      movSocios.push(mov);
+      continue;
     }
+    movSocios.push({
+      id: mov.id, tipo: mov.tipo, forma: mov.forma, fecha: mov.fecha, socio: mov.socio, descripcion: mov.descripcion,
+      rendicion_id: null, importe: Number(ch.importe), cheque: ch,
+    });
   }
 
   // El pago de una rendición de caja (cheque o transferencia) cubre los gastos del folio: se abre en

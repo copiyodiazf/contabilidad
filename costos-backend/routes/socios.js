@@ -142,6 +142,9 @@ const incluir = [
   { model: Socio, as: "socio", attributes: ["id", "nombre"] },
   { association: "creadoPor", attributes: ["id", "nombre"], required: false },
   { model: Cheque, as: "cheque", required: false, where: { estado: { [Op.ne]: "rechazado" } }, attributes: ["id", "numero", "estado", "fecha_pago", "fecha_vencimiento", "cuenta_bancaria_id"] },
+  // Todos sus cheques (un retiro puede salir en varios).
+  { model: Cheque, as: "cheques", required: false, separate: true, where: { estado: { [Op.ne]: "rechazado" } }, order: [["id", "ASC"]],
+    attributes: ["id", "movimiento_socio_id", "numero", "banco", "cuenta_bancaria_id", "importe", "estado", "fecha_emision", "fecha_pago", "fecha_vencimiento"] },
   { association: "rendicion", required: false, attributes: ["id", "numero"] },
   { association: "caja", required: false, attributes: ["id", "nombre"], paranoid: false },
 ];
@@ -205,8 +208,18 @@ const conCheque = (forma) => forma === "cheque" || forma === "echeq";
 // Retiro y reintegro: sale plata, el cheque lo emite la empresa.
 const emiteCheque = (b) => conCheque(b.forma) && b.tipo !== "aporte";
 
+// Un retiro o un reintegro puede salir en VARIOS cheques (pedido de Falube,
+// 16/12/2026): vienen en `cheques`, cada uno con su importe, y entre todos
+// suman el movimiento. Sin `cheques`, es uno solo (`cheque`) por el importe del
+// movimiento, como siempre (las rendiciones de caja siguen así).
+const varios = (b) => Array.isArray(b.cheques) && b.cheques.length > 0;
+const centavos = (n) => Math.round(Number(n || 0) * 100);
+
 export function reglas(b, socio) {
-  const ch = b.cheque || {};
+  const ch = varios(b) ? (b.cheques[0] || {}) : (b.cheque || {});
+  const lista = varios(b) ? b.cheques : [];
+  const suma = lista.reduce((t, x) => t + centavos(x?.importe), 0);
+  const repetido = lista.map((x) => String(x?.numero || "").trim().replace(/^0+/, "")).find((n, i, a) => n && a.indexOf(n) !== i);
   return [
     [!!socio, "Elegí el socio."],
     [enLista(b.tipo, TIPOS_MOVIMIENTO_SOCIO), "Tipo inválido: retiro, aporte o reintegro."],
@@ -219,12 +232,23 @@ export function reglas(b, socio) {
     [!conCheque(b.forma) || !ch.fecha_emision || esFecha(ch.fecha_emision), "La fecha de emisión del cheque es inválida."],
     [!conCheque(b.forma) || !ch.fecha_cobro || (esFecha(ch.fecha_cobro) && esFechaNoFutura(ch.fecha_cobro)),
       "La fecha de cobro del cheque es inválida o futura."],
+    // Varios cheques: solo los que emite la empresa (retiro o reintegro).
+    [!varios(b) || emiteCheque(b), "Un préstamo del socio se registra con un solo cheque."],
+    [!varios(b) || lista.every((x) => String(x?.numero || "").trim()), "A uno de los cheques le falta el número."],
+    [!varios(b) || lista.every((x) => esFecha(x?.fecha_vencimiento)), "A uno de los cheques le falta la fecha de vencimiento."],
+    [!varios(b) || lista.every((x) => !x?.fecha_emision || esFecha(x.fecha_emision)), "La fecha de emisión de un cheque es inválida."],
+    [!varios(b) || lista.every((x) => !x?.fecha_cobro || (esFecha(x.fecha_cobro) && esFechaNoFutura(x.fecha_cobro))), "La fecha de débito de un cheque es inválida o futura."],
+    [!varios(b) || lista.every((x) => centavos(x?.importe) > 0), "Cada cheque tiene que tener su importe, mayor a 0."],
+    [!varios(b) || !repetido, `El cheque N° ${repetido} está dos veces.`],
+    [!varios(b) || suma === centavos(b.importe),
+      `Los cheques suman $${(suma / 100).toLocaleString("es-AR", { minimumFractionDigits: 2 })} y el movimiento es de $${Number(b.importe || 0).toLocaleString("es-AR", { minimumFractionDigits: 2 })}: tienen que dar lo mismo.`],
   ];
 }
 
 // Los datos del cheque que se guardan en el movimiento (null si no va con cheque).
 export function datosCheque(b) {
-  const ch = b.cheque || {};
+  // Con varios cheques, el movimiento guarda los datos del primero (los demás viven en Cheques).
+  const ch = varios(b) ? b.cheques[0] : (b.cheque || {});
   const si = conCheque(b.forma);
   return {
     cheque_numero: si ? String(ch.numero).trim() : null,
@@ -236,6 +260,8 @@ export function datosCheque(b) {
 }
 
 export class ChequeDuplicado extends Error {}
+// Un cheque que no se puede cambiar desde acá (ya se debitó, o ya no es de este movimiento).
+export class ChequeSocioError extends Error {}
 
 /**
  * Deja el cheque de Cheques como corresponde al movimiento: lo crea si la
@@ -243,49 +269,68 @@ export class ChequeDuplicado extends Error {}
  * cheque (o pasó a ser un aporte). Lo cobrado se respeta: eso lo marca Cheques.
  */
 export async function sincronizarChequeSocio(mov, b, socio, { permitirDuplicado, transaction }) {
-  // El vigente: un rechazado (y reemplazado) queda como historia.
-  const existente = await Cheque.findOne({
-    where: { movimiento_socio_id: mov.id, estado: { [Op.ne]: "rechazado" } }, order: [["id", "DESC"]], transaction,
+  // Los vigentes: un rechazado (y reemplazado) queda como historia.
+  const existentes = await Cheque.findAll({
+    where: { movimiento_socio_id: mov.id, estado: { [Op.ne]: "rechazado" } }, order: [["id", "ASC"]], transaction,
   });
   if (!emiteCheque(b)) {
-    if (existente) await existente.destroy({ transaction });
+    for (const e of existentes) await e.destroy({ transaction });
     return;
   }
-  const ch = b.cheque || {};
-  if (!permitirDuplicado) {
-    const dup = await buscarDuplicado({ numero: ch.numero, banco: ch.banco, excluirId: existente?.id }, transaction);
-    if (dup) {
-      throw new ChequeDuplicado(
-        `Ya hay un cheque N° ${ch.numero}${ch.banco ? ` del banco ${ch.banco}` : ""} cargado en el sistema. ` +
-        "Si es otro cheque con el mismo número, confirmá para cargarlo igual."
-      );
+  // Uno solo (como siempre): es el último que tenía, por el importe del movimiento.
+  const lista = varios(b)
+    ? b.cheques.map((ch) => ({ ...ch, importe: r2(ch.importe) }))
+    : [{ ...(b.cheque || {}), id: existentes[existentes.length - 1]?.id, importe: r2(b.importe) }];
+  const usados = new Set();
+  for (const ch of lista) {
+    const existente = ch.id ? existentes.find((e) => e.id === Number(ch.id)) : null;
+    if (ch.id && !existente) throw new ChequeSocioError("Uno de los cheques ya no es de este movimiento: actualizá la pantalla.");
+    if (existente) usados.add(existente.id);
+    if (existente?.estado === "pagado" && r2(existente.importe) !== r2(ch.importe)) {
+      throw new ChequeSocioError(`El cheque N° ${existente.numero} ya se debitó: no se le cambia el importe. Si fue un error, primero volvelo a pendiente en Cheques.`);
+    }
+    if (!permitirDuplicado) {
+      const dup = await buscarDuplicado({ numero: ch.numero, banco: ch.banco, excluirId: existente?.id }, transaction);
+      if (dup) {
+        throw new ChequeDuplicado(
+          `Ya hay un cheque N° ${ch.numero}${ch.banco ? ` del banco ${ch.banco}` : ""} cargado en el sistema. ` +
+          "Si es otro cheque con el mismo número, confirmá para cargarlo igual."
+        );
+      }
+    }
+    // Cheque físico nuevo, o con otro número o cuenta: de una chequera habilitada.
+    if (b.forma === "cheque" && (!existente || String(existente.numero).trim() !== String(ch.numero).trim() ||
+        Number(existente.cuenta_bancaria_id || 0) !== Number(ch.cuenta_bancaria_id || 0))) {
+      await verificarNumeroDeChequera({ numero: ch.numero, banco: ch.banco, cuenta_bancaria_id: ch.cuenta_bancaria_id }, transaction);
+    }
+    const datos = {
+      numero: String(ch.numero).trim(), importe: r2(ch.importe), banco: ch.banco || null,
+      cuenta_bancaria_id: ch.cuenta_bancaria_id ? Number(ch.cuenta_bancaria_id) : null,
+      beneficiario: socio.nombre,
+      // El de una rendición conserva el suyo aunque se corrija desde Socios.
+      concepto: b.concepto_cheque || (mov.rendicion_id && existente?.concepto)
+        || `${b.tipo === "reintegro" ? "Reintegro" : "Retiro"} de socio — ${socio.nombre}`,
+      // El cheque de una rendición de caja dice cuál es, para encontrarlo en Cheques.
+      ...(b.observaciones_cheque ? { observaciones: b.observaciones_cheque } : {}),
+      fecha_emision: ch.fecha_emision || b.fecha, fecha_vencimiento: ch.fecha_vencimiento,
+    };
+    if (existente) {
+      // Si ya se debitó, la fecha la manda Cheques; si no, la que se cargó acá.
+      if (existente.estado === "pendiente" && ch.fecha_cobro) Object.assign(datos, { estado: "pagado", fecha_pago: ch.fecha_cobro });
+      await existente.update(datos, { transaction });
+    } else {
+      const nuevo = await Cheque.create({
+        ...datos, movimiento_socio_id: mov.id,
+        estado: ch.fecha_cobro ? "pagado" : "pendiente", fecha_pago: ch.fecha_cobro || null,
+      }, { transaction });
+      usados.add(nuevo.id);
     }
   }
-  // Cheque físico nuevo, o con otro número o cuenta: de una chequera habilitada.
-  if (b.forma === "cheque" && (!existente || String(existente.numero).trim() !== String(ch.numero).trim() ||
-      Number(existente.cuenta_bancaria_id || 0) !== Number(ch.cuenta_bancaria_id || 0))) {
-    await verificarNumeroDeChequera({ numero: ch.numero, banco: ch.banco, cuenta_bancaria_id: ch.cuenta_bancaria_id }, transaction);
-  }
-  const datos = {
-    numero: String(ch.numero).trim(), importe: r2(b.importe), banco: ch.banco || null,
-    cuenta_bancaria_id: ch.cuenta_bancaria_id ? Number(ch.cuenta_bancaria_id) : null,
-    beneficiario: socio.nombre,
-    // El de una rendición conserva el suyo aunque se corrija desde Socios.
-    concepto: b.concepto_cheque || (mov.rendicion_id && existente?.concepto)
-      || `${b.tipo === "reintegro" ? "Reintegro" : "Retiro"} de socio — ${socio.nombre}`,
-    // El cheque de una rendición de caja dice cuál es, para encontrarlo en Cheques.
-    ...(b.observaciones_cheque ? { observaciones: b.observaciones_cheque } : {}),
-    fecha_emision: ch.fecha_emision || b.fecha, fecha_vencimiento: ch.fecha_vencimiento,
-  };
-  if (existente) {
-    // Si ya se debitó, la fecha la manda Cheques; si no, la que se cargó acá.
-    if (existente.estado === "pendiente" && ch.fecha_cobro) Object.assign(datos, { estado: "pagado", fecha_pago: ch.fecha_cobro });
-    await existente.update(datos, { transaction });
-  } else {
-    await Cheque.create({
-      ...datos, movimiento_socio_id: mov.id,
-      estado: ch.fecha_cobro ? "pagado" : "pendiente", fecha_pago: ch.fecha_cobro || null,
-    }, { transaction });
+  // Los que ya no están en la lista se van (uno debitado no: es plata que salió).
+  for (const e of existentes) {
+    if (usados.has(e.id)) continue;
+    if (e.estado === "pagado") throw new ChequeSocioError(`El cheque N° ${e.numero} ya se debitó: no se saca del movimiento. Si fue un error, primero volvelo a pendiente en Cheques.`);
+    await e.destroy({ transaction });
   }
 }
 
@@ -293,6 +338,7 @@ function responderError(res, e, texto) {
   if (responderSiPeriodoCerrado(res, e)) return;
   if (e instanceof ChequeDuplicado) return res.status(409).json({ message: e.message, codigo: "CHEQUE_DUPLICADO" });
   if (e instanceof ChequeraError) return res.status(400).json({ message: e.message, codigo: e.codigo });
+  if (e instanceof ChequeSocioError) return res.status(400).json({ message: e.message });
   console.error(texto, e);
   res.status(500).json({ message: texto });
 }
@@ -347,14 +393,24 @@ router.put("/movimientos/:id", authMiddleware, adminUOperador, async (req, res) 
         numero: actual.cheque_numero, banco: actual.cheque_banco, fecha_emision: actual.cheque_fecha_emision,
         fecha_vencimiento: actual.cheque_fecha_vencimiento, fecha_cobro: actual.cheque_fecha_cobro,
       },
+      ...(Array.isArray(req.body.cheques) ? { cheques: req.body.cheques } : {}),
     };
+    // Uno con varios cheques se corrige mandando la lista: con uno suelto se
+    // perderían los demás.
+    const tiene = await Cheque.count({ where: { movimiento_socio_id: mov.id, estado: { [Op.ne]: "rechazado" } } });
+    const tocaCheques = req.body.cheque !== undefined || Array.isArray(req.body.cheques) || d.importe !== undefined || d.forma !== undefined || d.tipo !== undefined;
+    if (tiene > 1 && tocaCheques && !Array.isArray(req.body.cheques) && emiteCheque(b)) {
+      return res.status(400).json({ message: "Este movimiento salió en varios cheques: corregilo desde la pantalla, cheque por cheque." });
+    }
     const socio = await Socio.findByPk(Number(b.socio_id));
     if (!validar(res, reglas(b, socio))) return;
     // Un cheque ya debitado no cambia de importe, ni deja de ser cheque, ni
     // deja de ser un reintegro desde acá: es plata que salió en su débito.
     const debitado = await Cheque.findOne({ where: { movimiento_socio_id: mov.id, estado: "pagado" } });
     if (debitado) {
-      const cambiaPlata = (d.importe !== undefined && r2(d.importe) !== r2(mov.importe)) ||
+      // Con la lista de cheques, el importe lo controla cada cheque (uno debitado
+      // no cambia ni se saca; los demás sí): ver sincronizarChequeSocio.
+      const cambiaPlata = (!Array.isArray(req.body.cheques) && d.importe !== undefined && r2(d.importe) !== r2(mov.importe)) ||
         (d.forma !== undefined && d.forma !== mov.forma) || (d.tipo !== undefined && d.tipo !== mov.tipo) ||
         (d.socio_id !== undefined && Number(d.socio_id) !== Number(mov.socio_id));
       if (cambiaPlata) {
@@ -364,8 +420,10 @@ router.put("/movimientos/:id", authMiddleware, adminUOperador, async (req, res) 
     await sequelize.transaction(async (t) => {
       await verificarPeriodo([mov.fecha, b.fecha], t);
       if (d.importe !== undefined) d.importe = r2(d.importe);
-      await mov.update({ ...d, ...datosCheque(b) }, { transaction: t });
-      await sincronizarChequeSocio(mov, b, socio, { permitirDuplicado: permitir(req.body), transaction: t });
+      // Con varios cheques y sin tocarlos (corregir la descripción), quedan como están.
+      const sinTocar = tiene > 1 && !tocaCheques;
+      await mov.update({ ...d, ...(sinTocar ? {} : datosCheque(b)) }, { transaction: t });
+      if (!sinTocar) await sincronizarChequeSocio(mov, b, socio, { permitirDuplicado: permitir(req.body), transaction: t });
     });
     res.json(await MovimientoSocio.findByPk(mov.id, { include: incluir }));
   } catch (e) {

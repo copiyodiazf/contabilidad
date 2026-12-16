@@ -376,6 +376,8 @@ Socio.hasMany(MovimientoSocio, { foreignKey: "socio_id", as: "movimientos" });
 MovimientoSocio.belongsTo(Socio, { foreignKey: "socio_id", as: "socio" });
 MovimientoSocio.belongsTo(Usuario, { foreignKey: "creado_por_id", as: "creadoPor" });
 MovimientoSocio.hasOne(Cheque, { foreignKey: "movimiento_socio_id", as: "cheque", constraints: false });
+// Un retiro o un reintegro puede salir en varios cheques (Falube, 16/12/2026).
+MovimientoSocio.hasMany(Cheque, { foreignKey: "movimiento_socio_id", as: "cheques", constraints: false });
 Cheque.belongsTo(MovimientoSocio, { foreignKey: "movimiento_socio_id", as: "movimientoSocio", constraints: false });
 Cheque.belongsTo(CuentaBancaria, { foreignKey: "cuenta_bancaria_id", as: "cuentaBancaria", constraints: false });
 Cheque.belongsTo(CuentaRelacionada, { foreignKey: "cuenta_relacionada_id", as: "cuentaRelacionada", constraints: false });

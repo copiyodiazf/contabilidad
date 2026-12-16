@@ -82,15 +82,24 @@
               <td>
                 <!-- El material que se llevó de una compra: lo arma el gasto (utils/repartoGasto.js). -->
                 {{ m.forma === 'en_especie' ? 'En especie (material de una compra)' : labelPago(m.forma) }}
-                <span v-if="m.cheque_numero" class="sub bloque">
-                  N° {{ m.cheque_numero }} · vto {{ formatFecha(m.cheque_fecha_vencimiento) }}
-                </span>
-                <span v-if="m.cheque" :class="['badge', m.cheque.estado === 'pagado' ? 'b-aporte' : 'b-reintegro']">
-                  {{ m.cheque.estado === 'pagado' ? `debitado ${formatFecha(m.cheque.fecha_pago)}` : m.cheque.estado }}
-                </span>
-                <span v-else-if="m.cheque_numero" :class="['badge', m.cheque_fecha_cobro ? 'b-aporte' : 'b-reintegro']">
-                  {{ m.cheque_fecha_cobro ? `cobrado ${formatFecha(m.cheque_fecha_cobro)}` : 'a cobrar' }}
-                </span>
+                <!-- Un retiro puede salir en varios cheques (16/12/2026): cada uno con lo suyo. -->
+                <template v-if="(m.cheques || []).length > 1">
+                  <span v-for="ch in m.cheques" :key="ch.id" class="sub bloque">
+                    N° {{ ch.numero }} · vto {{ formatFecha(ch.fecha_vencimiento) }} · ${{ fmt(ch.importe) }}
+                    <span :class="['badge', ch.estado === 'pagado' ? 'b-aporte' : 'b-reintegro']">{{ ch.estado === 'pagado' ? `debitado ${formatFecha(ch.fecha_pago)}` : ch.estado }}</span>
+                  </span>
+                </template>
+                <template v-else>
+                  <span v-if="m.cheque_numero" class="sub bloque">
+                    N° {{ m.cheque_numero }} · vto {{ formatFecha(m.cheque_fecha_vencimiento) }}
+                  </span>
+                  <span v-if="m.cheque" :class="['badge', m.cheque.estado === 'pagado' ? 'b-aporte' : 'b-reintegro']">
+                    {{ m.cheque.estado === 'pagado' ? `debitado ${formatFecha(m.cheque.fecha_pago)}` : m.cheque.estado }}
+                  </span>
+                  <span v-else-if="m.cheque_numero" :class="['badge', m.cheque_fecha_cobro ? 'b-aporte' : 'b-reintegro']">
+                    {{ m.cheque_fecha_cobro ? `cobrado ${formatFecha(m.cheque_fecha_cobro)}` : 'a cobrar' }}
+                  </span>
+                </template>
               </td>
               <td>
                 <template v-if="m.gasto">
@@ -163,7 +172,11 @@
           </div>
           <div class="fila2">
             <div class="form-group"><label>Fecha</label><input type="date" v-model="formMov.fecha" :max="hoy" /></div>
-            <div class="form-group"><label>Importe ($)</label><input type="number" step="0.01" v-model="formMov.importe" /></div>
+            <div class="form-group">
+              <label>Importe ($)</label>
+              <input v-if="variosCheques" type="text" :value="fmt(sumaCheques)" disabled title="Con varios cheques, es lo que suman" />
+              <input v-else type="number" step="0.01" v-model="formMov.importe" />
+            </div>
           </div>
           <div class="form-group">
             <label>Forma</label>
@@ -174,7 +187,25 @@
               <option value="echeq">Echeq</option>
             </select>
           </div>
-          <ChequeSocio v-if="formMov.forma === 'cheque' || formMov.forma === 'echeq'" v-model="formMov.cheque" :tipo="formMov.tipo" :emitido-cobrado="!!formMov.chequeEstado && formMov.chequeEstado !== 'pendiente'" />
+          <template v-if="formMov.forma === 'cheque' || formMov.forma === 'echeq'">
+            <!-- El que recibe la empresa (préstamo del socio): uno solo. -->
+            <ChequeSocio v-if="formMov.tipo === 'aporte'" v-model="formMov.cheque" :tipo="formMov.tipo" :emitido-cobrado="!!formMov.chequeEstado && formMov.chequeEstado !== 'pendiente'" />
+            <!-- Los que emite la empresa (retiro, reintegro): uno o varios (16/12/2026). -->
+            <template v-else>
+              <div v-for="(c, i) in formMov.cheques" :key="c.clave" class="cheque-de-varios">
+                <div v-if="formMov.cheques.length > 1" class="cdv-cab">
+                  <strong>Cheque {{ i + 1 }} de {{ formMov.cheques.length }}</strong>
+                  <label>Importe de este cheque ($)
+                    <input type="number" step="0.01" v-model="c.importe" :disabled="c.estado === 'pagado'" />
+                  </label>
+                  <button type="button" class="cdv-quitar" :disabled="c.estado === 'pagado'" title="Sacar este cheque" @click="formMov.cheques.splice(i, 1)">✕</button>
+                </div>
+                <ChequeSocio v-model="formMov.cheques[i]" :tipo="formMov.tipo" :emitido-cobrado="!!c.estado && c.estado !== 'pendiente'" />
+              </div>
+              <button type="button" class="cdv-agregar" @click="agregarCheque">+ Agregar otro cheque</button>
+              <small v-if="variosCheques" class="sub bloque">El importe del {{ TEXTO[formMov.tipo].toLowerCase() }} es lo que suman los cheques. Cada uno sale en Cheques con su vencimiento y su importe.</small>
+            </template>
+          </template>
           <div class="form-group"><label>Descripción</label><input v-model="formMov.descripcion" /></div>
           <div class="form-group"><label>Referencia (N° de operación...)</label><input v-model="formMov.referencia" /></div>
           <button class="btn-action ancho" :disabled="guardando" @click="guardarMovimiento(false)">Guardar</button>
@@ -193,6 +224,10 @@ import { labelPago } from "../utils/formasPago.js";
 import ChequeSocio, { chequeVacio } from "../components/ChequeSocio.vue";
 
 // "Préstamo" es el que hace el socio (aporte); el que le hace la empresa a él sale de la caja de un socio.
+// Una clave para cada cheque del formulario (los nuevos todavía no tienen id).
+let ultimaClave = 0;
+const claveNueva = () => `n${++ultimaClave}`;
+
 const TEXTO = { retiro: "Retiro", aporte: "Préstamo", reintegro: "Reintegro", gasto_pagado: "Gasto que pagó", prestamo_al_socio: "Préstamo de la empresa" };
 
 export default {
@@ -214,6 +249,9 @@ export default {
     // Uno dado de baja sin movimientos no tiene nada que mostrar (así quedaron
     // las empresas que se habían cargado como socios).
     sociosVisibles() { return this.socios.filter((s) => s.activo || s.movimientos > 0); },
+    // Un retiro o un reintegro en varios cheques: el importe es lo que suman.
+    variosCheques() { return !!this.formMov && this.formMov.tipo !== "aporte" && (this.formMov.cheques || []).length > 1; },
+    sumaCheques() { return Math.round((this.formMov?.cheques || []).reduce((t, c) => t + (Number(c.importe) || 0), 0) * 100) / 100; },
   },
   methods: {
     formatFecha, labelPago,
@@ -267,7 +305,19 @@ export default {
       this.formMov = {
         socio_id: this.filtro.socio_id || this.sociosActivos[0]?.id, tipo: this.tipoInicial, fecha: this.hoy,
         importe: "", forma: "transferencia", descripcion: "", referencia: "", cheque: chequeVacio(),
+        cheques: [{ ...chequeVacio(), importe: "", clave: claveNueva() }],
       };
+    },
+    agregarCheque() {
+      const lista = this.formMov.cheques;
+      // El primero se queda con el importe que ya estaba escrito.
+      if (lista.length === 1 && !lista[0].importe && this.formMov.importe) lista[0].importe = this.formMov.importe;
+      const ultimo = lista[lista.length - 1] || {};
+      // El siguiente número y la misma cuenta y banco, que casi siempre son correlativos.
+      const n = String(ultimo.numero || "").trim();
+      const siguiente = /^\d+$/.test(n) ? String(Number(n) + 1).padStart(n.length, "0") : "";
+      lista.push({ ...chequeVacio(), numero: siguiente, banco: ultimo.banco || "", cuenta_bancaria_id: ultimo.cuenta_bancaria_id || "",
+        fecha_emision: ultimo.fecha_emision || "", importe: "", clave: claveNueva() });
     },
     editarMovimiento(m) {
       this.formMov = {
@@ -279,11 +329,32 @@ export default {
           fecha_emision: m.cheque_fecha_emision || "", fecha_vencimiento: m.cheque_fecha_vencimiento || "",
           fecha_cobro: m.cheque?.fecha_pago || m.cheque_fecha_cobro || "",
         },
+        // Los que emitió la empresa, cada uno con su importe (pueden ser varios).
+        cheques: (m.cheques || []).length
+          ? m.cheques.map((c) => ({
+              id: c.id, clave: `c${c.id}`, numero: c.numero || "", banco: c.banco || "", cuenta_bancaria_id: c.cuenta_bancaria_id || "",
+              fecha_emision: c.fecha_emision || "", fecha_vencimiento: c.fecha_vencimiento || "", fecha_cobro: c.fecha_pago || "",
+              importe: c.importe, estado: c.estado,
+            }))
+          : [{
+              ...chequeVacio(), clave: claveNueva(), numero: m.cheque_numero || "", banco: m.cheque_banco || "",
+              fecha_emision: m.cheque_fecha_emision || "", fecha_vencimiento: m.cheque_fecha_vencimiento || "",
+              fecha_cobro: m.cheque_fecha_cobro || "", importe: m.importe,
+            }],
       };
     },
     async guardarMovimiento(permitirDuplicado = false) {
       this.guardando = true;
       const body = { ...this.formMov, permitir_duplicado: permitirDuplicado };
+      // Los cheques que emite la empresa van en una lista, cada uno con su importe;
+      // con uno solo, es el del movimiento.
+      const emite = (body.forma === "cheque" || body.forma === "echeq") && body.tipo !== "aporte";
+      if (emite) {
+        const uno = body.cheques.length === 1;
+        body.cheques = body.cheques.map(({ clave, estado, ...c }) => ({ ...c, importe: uno ? body.importe : c.importe }));
+        if (!uno) body.importe = this.sumaCheques;
+        body.cheque = body.cheques[0];
+      } else delete body.cheques;
       try {
         if (this.formMov.id) await api.put(`/socios/movimientos/${this.formMov.id}`, body);
         else await api.post("/socios/movimientos", body);
@@ -315,6 +386,14 @@ export default {
 </script>
 
 <style scoped>
+/* Un retiro en varios cheques (16/12/2026). */
+.cheque-de-varios { margin-top: 6px; }
+.cdv-cab { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 0.86rem; margin-top: 10px; }
+.cdv-cab label { display: inline-flex; gap: 6px; align-items: center; font-size: 0.84rem; margin: 0 0 0 auto; }
+.cdv-cab input { width: 140px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; text-align: right; }
+.cdv-quitar { border: none; background: #fee2e2; color: #b91c1c; border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.cdv-quitar:disabled { opacity: 0.4; cursor: default; }
+.cdv-agregar { border: none; background: none; color: var(--color-accent); cursor: pointer; font-size: 0.86rem; padding: 4px 0; }
 .ayuda { margin: 4px 0 0; font-size: 0.85rem; color: var(--color-text-muted); }
 .btn-plano { background: #6b7280; }
 .tarjetas { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; }
