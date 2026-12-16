@@ -418,6 +418,9 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), uploadExtracto.
 
     const lectura = await parsearExtracto(req.file.buffer, req.file.mimetype, req.file.originalname);
     if (!lectura.ok) {
+      // Queda anotado en el log del servidor: sin esto, un resumen que no se pudo
+      // leer no dejaba rastro (la contadora, BSE de septiembre, 16/12/2026).
+      console.log(`⚠️  No se pudo leer el resumen «${req.file.originalname}» (${req.file.mimetype}, ${req.file.size} bytes): ${lectura.razon}`);
       return res.status(422).json({ message: `No se pudo leer el resumen: ${lectura.razon}` });
     }
 
@@ -439,6 +442,7 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), uploadExtracto.
     const lecturas = (lectura.varias || [lectura]).map((l) => soloUnMes(l, mesPedido));
     const vacia = lecturas.find((l) => !l.movimientos.length);
     if (vacia) {
+      console.log(`⚠️  El resumen «${req.file.originalname}» no trae movimientos del mes (${lectura.origen}, ${(lectura.movimientos || []).length} leídos).`);
       if (subida?.public_id) await borrarComprobante(subida.public_id, subida.resource_type);
       return res.status(422).json({ message: `El archivo no trae movimientos de ${nombreDeMes(vacia.fuera_del_mes?.mes || mesPedido)}.` });
     }

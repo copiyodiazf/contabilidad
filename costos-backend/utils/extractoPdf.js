@@ -26,8 +26,19 @@ import { esCuit } from "./validacion.js";
 // El CUIT del titular de la cuenta, de lo que está arriba de la tabla: "CUIT del
 // Responsable Impositivo : 20-12345678-6" (Galicia), "CUIL 20123456786" (BSE a pedido).
 function cuitDelTitular(palabras, hastaY = Infinity) {
-  const texto = palabras.filter((p) => p.y < hastaY).sort((a, b) => a.y - b.y || a.x0 - b.x0).map((p) => p.t).join(" ");
+  const arriba = palabras.filter((p) => p.y < hastaY);
+  // El resumen de cuenta corriente del BSE (el de MDF) pone primero el CUIT del
+  // banco y el del titular aparte, debajo de "CUIT/CUIL/CDI": se toma ese.
+  const rotulo = arriba.find((p) => /^CUIT\/CUIL\/CDI$/.test(sinAcento(p.t)));
+  if (rotulo) {
+    const debajo = arriba.filter((p) => p.y > rotulo.y && p.y < rotulo.y + 25 && Math.abs(p.x0 - rotulo.x0) < 40)
+      .map((p) => p.t.replace(/\D/g, "")).find((c) => c.length === 11 && esCuit(c));
+    if (debajo) return debajo;
+  }
+  const texto = arriba.sort((a, b) => a.y - b.y || a.x0 - b.x0).map((p) => p.t).join(" ");
   for (const m of texto.matchAll(/C\.?U\.?I\.?[TL]\.?[^0-9]{0,40}?(\d{2}-?\d{8}-?\d)/gi)) {
+    // El del banco no es el del titular ("CUIT del Banco: CUIT: 20-12345678-6").
+    if (/BANCO/.test(sinAcento(texto.slice(Math.max(0, m.index - 20), m.index + 20)))) continue;
     const c = m[1].replace(/\D/g, "");
     if (esCuit(c)) return c;
   }
@@ -53,12 +64,30 @@ async function abrirPdf(buffer) {
 }
 
 // Las palabras de una página con su posición (y de arriba hacia abajo).
-async function palabrasDe(pagina) {
+async function palabrasDe(pagina, { juntar = true } = {}) {
   const alto = pagina.getViewport({ scale: 1 }).height;
   const { items } = await pagina.getTextContent();
-  return items
+  const ps = items
     .filter((it) => String(it.str || "").trim())
     .map((it) => ({ t: String(it.str).trim(), x0: it.transform[4], x1: it.transform[4] + it.width, y: alto - it.transform[5] }));
+  return juntar ? juntarPartidas(ps) : ps;
+}
+
+// El resumen de cuenta corriente del BSE de MDF (hecho con Quadient) parte las
+// palabras con tilde en pedazos pegados: "D" "É" "BITO", "Impuesto a los D" "é"
+// "bitos". Sin juntarlos, el lector no encontraba los títulos de la tabla y el
+// resumen iba a la IA (la contadora, BSE de septiembre, 16/12/2026). Se juntan solo los
+// pedazos del mismo renglón que se tocan (sin espacio entre uno y otro).
+function juntarPartidas(ps) {
+  const orden = [...ps].sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  const out = [];
+  for (const p of orden) {
+    const u = out[out.length - 1];
+    const hueco = u ? p.x0 - u.x1 : Infinity;
+    if (u && Math.abs(u.y - p.y) < 0.5 && hueco > -0.5 && hueco < 0.8) { u.t += p.t; u.x1 = p.x1; }
+    else out.push({ ...p });
+  }
+  return out;
 }
 
 // El encabezado de la tabla: Fecha, Débitos, Créditos y Saldo(s) en el mismo renglón.
@@ -67,7 +96,13 @@ function encabezado(palabras) {
   for (const f of en(/^FECHA$/)) {
     const mismo = (rx) => en(rx).find((p) => Math.abs(p.y - f.y) < 3);
     const deb = mismo(/^DEBITOS?$/), cred = mismo(/^CREDITOS?$/), saldo = mismo(/^SALDOS?$/);
-    if (deb && cred && saldo) return { y: f.y, debito: deb.x1, credito: cred.x1, saldo: saldo.x1, saldoX0: saldo.x0 };
+    if (!(deb && cred && saldo)) continue;
+    // El resumen de cuenta corriente del BSE de MDF: CONCEPTO, después COMPROB y
+    // NRO. HOJA, y los títulos solo en la primera página (16/12/2026).
+    const conc = mismo(/^CONCEPTO$/), comp = mismo(/^COMPROB\.?$/), hoja = mismo(/HOJA$/);
+    const conComprob = conc && comp && hoja && comp.x0 > conc.x1
+      ? { concepto: conc.x0, comprob: comp.x0, hoja: hoja.x0, hojaX1: hoja.x1 } : null;
+    return { y: f.y, debito: deb.x1, credito: cred.x1, saldo: saldo.x1, saldoX0: saldo.x0, conComprob };
   }
   return null;
 }
@@ -189,6 +224,8 @@ export async function leerPdfPorColumnas(buffer) {
 
   const movimientos = [];
   let totales = null, banco = null, cuenta = null, hayEncabezado = false, cuitTitular = null;
+  // El de MDF trae los títulos solo en la primera página: las demás usan sus columnas.
+  let columnasPrevias = null, saldoFinalDelBanco = null;
   for (let n = 1; n <= doc.numPages; n++) {
     const palabras = await palabrasDe(await doc.getPage(n));
     if (n === 1) {
@@ -196,14 +233,25 @@ export async function leerPdfPorColumnas(buffer) {
       if (/SANTIAGO DEL ESTERO S\.?A/.test(todo) || /BANCO DE SANTIAGO DEL ESTERO/.test(todo)) banco = "BSE";
       else if (/NACION ARGENTINA/.test(todo)) banco = "Banco Nación";
       else if (/GALICIA/.test(todo)) banco = "Galicia";
-      const cbu = palabras.find((p) => /^CBU$/.test(sinAcento(p.t)));
-      if (cbu) cuenta = palabras.filter((p) => /^\d{6,}$/.test(p.t) && Math.abs(p.y - cbu.y) < 14 && p.x0 > cbu.x0).map((p) => p.t).join("") || null;
+      // La cuenta, de las palabras SIN juntar: así quedó guardada en los resúmenes
+      // de Falube ya cargados, y con ella se empalma el resumen con el anterior.
+      const crudas = await palabrasDe(await doc.getPage(1), { juntar: false });
+      const cbu = crudas.find((p) => /^CBU$/.test(sinAcento(p.t)));
+      if (cbu) cuenta = crudas.filter((p) => /^\d{6,}$/.test(p.t) && Math.abs(p.y - cbu.y) < 14 && p.x0 > cbu.x0).map((p) => p.t).join("") || null;
       totales = totalesDelEncabezado(palabras);
       cuitTitular = cuitDelTitular(palabras, encabezado(palabras)?.y);
     }
-    const cab = encabezado(palabras);
+    let cab = encabezado(palabras);
+    if (!cab && columnasPrevias) cab = { ...columnasPrevias, y: -Infinity };
     if (!cab) continue;
+    if (cab.conComprob && cab.y !== -Infinity) columnasPrevias = cab;
     hayEncabezado = true;
+    // El saldo final que imprime el banco al pie (el de MDF), para controlar.
+    if (cab.conComprob) {
+      const sf = palabras.find((p) => /^SALDO FINAL$/.test(sinAcento(p.t)));
+      const imp = sf && palabras.filter((p) => ES_IMPORTE.test(p.t) && p.y > sf.y && p.y < sf.y + 30 && p.x1 > sf.x0 - 20).sort((a, b) => a.y - b.y)[0];
+      if (imp) saldoFinalDelBanco = aNumero(imp.t);
+    }
     // La columna de Saldos empieza a mitad de camino desde la columna de plata que tiene al lado.
     // El BSE pone Débitos y después Créditos; el resumen del Galicia, Crédito y después Débito.
     const corteCredSaldo = (Math.max(cab.debito, cab.credito) + cab.saldo) / 2;
@@ -222,6 +270,30 @@ export async function leerPdfPorColumnas(buffer) {
       if (filas.some((f) => Math.abs(f.y - a.y) < 1)) continue;
       filas.push({ y: a.y, saldo: a, fecha, banda });
     }
+    // En el de MDF, la descripción de un movimiento puede empezar un renglón
+    // ARRIBA del de la fecha (el DEBIN: "Débito por DEBIN - CUIT V: …") y seguir
+    // abajo: cada renglón suelto de la columna del concepto va al movimiento que
+    // le queda más cerca. Si no, el CUIT quedaba en el movimiento anterior.
+    const sueltos = new Map();
+    if (cab.conComprob) {
+      const cc = cab.conComprob;
+      const enBanda = new Set(filas.flatMap((f) => f.banda));
+      const libres = cuerpo.filter((p) => !enBanda.has(p) && p.x0 >= cc.concepto - 10 && p.x1 <= cc.comprob - 2 && !ES_IMPORTE.test(p.t) && !ES_FECHA.test(p.t));
+      const renglones = [];
+      for (const p of libres) {
+        const r = renglones.find((x) => Math.abs(x.y - p.y) < 2);
+        if (r) r.ps.push(p); else renglones.push({ y: p.y, ps: [p] });
+      }
+      for (const r of renglones) {
+        const t = r.ps.sort((a, b) => a.x0 - b.x0).map((p) => p.t).join(" ");
+        if (PIE.test(sinAcento(t))) continue;
+        const cerca = filas.map((f) => ({ f, d: r.y - f.y })).sort((a, b) => Math.abs(a.d) - Math.abs(b.d))[0];
+        // Arriba, solo el renglón pegado (no el encabezado de la página); abajo, la continuación.
+        if (!cerca || (cerca.d < 0 && -cerca.d > 12) || cerca.d > 20) continue;
+        if (!sueltos.has(cerca.f)) sueltos.set(cerca.f, { arriba: [], abajo: [] });
+        sueltos.get(cerca.f)[cerca.d < 0 ? "arriba" : "abajo"].push({ y: r.y, t });
+      }
+    }
     filas.forEach((f, k) => {
       const [, d, m, aa] = f.fecha.t.match(ES_FECHA);
       const iso = `${aa.length === 2 ? "20" + aa : aa}-${m}-${d}`;
@@ -232,6 +304,22 @@ export async function leerPdfPorColumnas(buffer) {
       for (const p of plata) {
         if (p.x1 > corteCredSaldo) continue;
         (columnaDe(p) === "debito" ? debitos : creditos).push({ v: Math.abs(aNumero(p.t)), negativo: /-$|^-|^\(/.test(p.t) });
+      }
+      if (cab.conComprob) {
+        // El de MDF: el concepto a la izquierda, el comprobante en su columna y el
+        // número de hoja (que no dice nada) afuera.
+        const cc = cab.conComprob;
+        const resto = f.banda.filter((p) => p !== f.fecha && !plata.includes(p) && p !== f.saldo).sort((a, b) => a.x0 - b.x0);
+        const comprob = resto.filter((p) => p.x0 >= cc.comprob - 15 && p.x1 <= cc.hoja - 2).map((p) => p.t).join(" ").trim();
+        const concepto = resto.filter((p) => p.x1 <= cc.comprob - 2).map((p) => p.t).join(" ");
+        const extra = sueltos.get(f) || { arriba: [], abajo: [] };
+        const texto = [...extra.arriba.sort((a, b) => a.y - b.y).map((x) => x.t), concepto, ...extra.abajo.sort((a, b) => a.y - b.y).map((x) => x.t)];
+        movimientos.push({
+          pagina: n, fecha: iso, referencia: comprob && comprob !== "0" ? comprob : null, codigo: null,
+          descripcion: texto.filter(Boolean).join(" · ").slice(0, 1000) || null,
+          debitos, creditos, saldo: aNumero(f.saldo.t),
+        });
+        return;
       }
       // Lo de la izquierda: el comprobante y el código del movimiento (números sueltos).
       const izq = f.banda.filter((p) => p !== f.fecha && !plata.includes(p) && p !== f.saldo).sort((a, b) => a.x0 - b.x0);
@@ -270,7 +358,12 @@ export async function leerPdfPorColumnas(buffer) {
     m.importe = r2(suma(m.creditos, false) - suma(m.debitos, debitosConSigno));
     delete m.debitos; delete m.creditos;
   }
-  return controlar(movimientos, { banco, cuenta, totales, cuitTitular });
+  const leido = controlar(movimientos, { banco, cuenta, totales, cuitTitular });
+  if (leido.ok && saldoFinalDelBanco != null && Math.abs(saldoFinalDelBanco - leido.saldo_final) > 0.005) {
+    leido.observaciones = [leido.observaciones, `El banco dice saldo final $${saldoFinalDelBanco} y la cuenta da $${leido.saldo_final}.`].filter(Boolean).join(" ");
+  }
+  if (leido.ok && saldoFinalDelBanco != null) leido.control.saldo_final_del_banco = saldoFinalDelBanco;
+  return leido;
 }
 
 // ── El control: el saldo de cada renglón y los totales del encabezado ──

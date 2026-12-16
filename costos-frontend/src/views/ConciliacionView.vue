@@ -22,7 +22,7 @@
         <input ref="archivo" type="file" multiple accept=".pdf,.xlsx,.xls,.xltx,.xltm,.xlsm,.csv,.jpg,.jpeg,.png,.webp" @change="elegirArchivo" />
         <input v-if="archivosElegidos.length <= 1" type="text" v-model="banco" placeholder="Banco (opcional)" class="campo-banco" />
         <button @click="subir" class="btn-action" :disabled="!archivosElegidos.length || subiendo">
-          <span v-if="subiendo"><i class="fas fa-spinner fa-spin"></i> Leyendo el resumen...</span>
+          <span v-if="subiendo"><i class="fas fa-spinner fa-spin"></i> Leyendo el resumen... (un PDF puede tardar un par de minutos)</span>
           <span v-else><i class="fas fa-upload"></i> Subir y analizar{{ archivosElegidos.length > 1 ? ` (${archivosElegidos.length} archivos)` : '' }}</span>
         </button>
       </div>
@@ -824,7 +824,10 @@ export default {
           const fd = new FormData();
           fd.append("archivo", a);
           if (this.banco && archivos.length === 1) fd.append("banco", this.banco);
-          const r = await api.post("/extractos", fd);
+          // Un PDF que no es del formato del banco lo lee la IA, y tarda un par de
+          // minutos: la pantalla espera hasta 5 (antes cortaba al minuto y la
+          // contadora veía un error mientras el servidor seguía leyendo; 16/12/2026).
+          const r = await api.post("/extractos", fd, { timeout: 300000 });
           if (!primero) primero = r.data;
           const nombre = (banco, hoja) => banco || (hoja ? `la pestaña «${hoja}»` : a.name);
           leidos.push(`${nombre(r.data.extracto.banco, r.data.hoja)} (${r.data.resumen.total} movimientos)`);
@@ -832,7 +835,7 @@ export default {
           repetidos.push(...(r.data.superpuestos || []));
           for (const f of r.data.fuera_del_mes || []) afuera.push(`${f.banco || a.name}: ${f.aviso}`);
         } catch (err) {
-          fallas.push(`${a.name}: ${err.response?.data?.message || "no se pudo leer"}`);
+          fallas.push(`${a.name}: ${err.response?.data?.message || (err.code === "ECONNABORTED" ? "tardó demasiado en leerse. Probá con el CSV o el Excel del banco." : "no se pudo leer")}`);
         }
       }
       this.subiendo = false;
