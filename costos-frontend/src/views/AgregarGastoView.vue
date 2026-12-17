@@ -545,6 +545,10 @@
             <input type="checkbox" v-model="form.ya_pagado" @change="alMarcarPagado" />
             ✔ Ya está pagado
           </label>
+          <p v-if="pagadoAparte > 0.009" class="pago-aparte">
+            💳 Ya tiene {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(pagadoAparte) }} pagados aparte: {{ textoAparte }}.
+            No se vuelve a cargar acá: se ve y se borra en 💳 Pagos del gasto.
+          </p>
           <template v-if="form.ya_pagado">
             <div v-for="(p, i) in form.pagos_contado" :key="i" class="pago-fila">
               <select v-model="p.medio" @change="p.auto = false">
@@ -569,15 +573,18 @@
               <button type="button" class="link-contado" @click="pagarConCheque('cheque')">+ Cheque físico</button>
             </div>
             <div class="pago-total">
-              Pagado: {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(pagadoEnLaCarga) }}
+              Pagado: {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(pagadoEnLaCarga + pagadoAparte) }}
               <template v-if="!pagaConCheques(form.forma_pago) || form.facturas.length"> de {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(totalDelGasto) }}</template>
+              <template v-if="pagadoAparte > 0.009"> (con {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(pagadoAparte) }} pagados aparte)</template>
               <!-- Un centavo de diferencia es redondeo (un monto partido en
                    cheques): se acepta, ni a favor ni en contra. -->
-              <span v-if="Math.round(Math.abs(faltaPagar) * 100) === 1" class="sub"> · diferencia de redondeo de $0,01: se acepta así</span>
-              <span v-else-if="faltaPagar > 0.009" class="falta"> · falta {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(faltaPagar) }}, que queda como deuda con el proveedor</span>
+              <span v-if="Math.round(Math.abs(faltaConAparte) * 100) === 1" class="sub"> · diferencia de redondeo de $0,01: se acepta así</span>
+              <span v-else-if="faltaConAparte > 0.009" class="falta"> · falta {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(faltaConAparte) }}, que queda como deuda con el proveedor</span>
+              <span v-else-if="pagaDosVeces" class="pasa"> · se pasa {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(-faltaConAparte) }}: sería pagarlo dos veces</span>
               <span v-else-if="faltaPagar < -0.009" class="pasa"> · se pasa {{ enDolares ? 'US$ ' : '$' }}{{ fmtIva(-faltaPagar) }}</span>
             </div>
           </template>
+          <small v-else-if="pagadoAparte > 0.009 && faltaConAparte <= 0.009">Está pagado aparte: no hace falta marcar nada.</small>
           <small v-else>Si todavía no se pagó, queda como deuda con el proveedor y se paga después desde Registrar pago.</small>
         </div>
         <p v-else-if="sueldoPropio && form.forma_pago && !pagaConCheques(form.forma_pago)" class="ya-pagado-nota">
@@ -685,6 +692,7 @@ import { aplicarLectura } from "../utils/lecturaFactura.js";
 import { TIPOS_COMPROBANTE, ALICUOTAS, discriminaIva, desglosarIva, alicuotaTexto, composicionFacturas } from "../utils/iva.js";
 import { pagaConCheques, labelPago } from "../utils/formasPago.js";
 import { guardarConConfirmaciones } from "../utils/chequeCompartido.js";
+import { pagosAparteDe, sumaAparte, textoPagosAparte, mensajePagaDosVeces } from "../utils/pagosAparte.js";
 import { cargarCatalogo, CATEGORIA_DE_TIPO, requisitos } from "../utils/catalogoGastos.js";
 import { cargarCuentasBancarias, aplicarCuenta, chequeCuenta } from "../utils/cuentasBancarias.js";
 import { cargarProveedores, porNombre, porCuit, formatoCuit } from "../utils/proveedores.js";
@@ -743,6 +751,8 @@ export default {
         hay_contado: false,
         // Pago mixto: puede ser más de uno (dos transferencias, por ejemplo).
         pagos_contado: [],
+        // Al corregir: lo pagado aparte (Registrar pago) y lo que había pagado en el momento.
+        pagos_aparte: [], contado_inicial: 0,
         // Los comprobantes con que el proveedor facturó esta compra.
         facturas: [],
         // "Este gasto va a más de una obra": cada factura dice a cuál.
@@ -819,6 +829,24 @@ export default {
       // Con cheques y sin facturas, el gasto vale lo que se pagó: no falta nada.
       if (pagaConCheques(this.form.forma_pago) && !this.form.facturas.length) return 0;
       return Math.round((Number(this.totalDelGasto) - this.pagadoEnLaCarga) * 100) / 100;
+    },
+    // Lo pagado aparte de la carga (Registrar pago, la carga de una planilla):
+    // «Ya está pagado» lo muestra y no lo vuelve a proponer (utils/pagosAparte.js).
+    pagadoAparte() { return sumaAparte(this.form.pagos_aparte); },
+    textoAparte() { return textoPagosAparte(this.form.pagos_aparte, this.fmtIva); },
+    // Lo que falta contando lo pagado aparte: es lo que se propone pagar.
+    faltaConAparte() {
+      if (pagaConCheques(this.form.forma_pago) && !this.form.facturas.length) return 0;
+      return Math.round((this.faltaPagar - this.pagadoAparte) * 100) / 100;
+    },
+    // Corregir el gasto agregando lo pagado en el momento cuando ya estaba
+    // pagado aparte: sería pagarlo dos veces. Lo que ya estaba no lo frena.
+    pagaDosVeces() {
+      if (!(this.pagadoAparte > 0.009)) return false;
+      const contado = (this.form.ya_pagado || this.form.hay_contado)
+        ? (this.form.pagos_contado || []).reduce((s, p) => s + Number(p.importe || 0), 0) : 0;
+      if (Math.round(contado * 100) <= Math.round(Number(this.form.contado_inicial || 0) * 100) + 1) return false;
+      return Math.round(-this.faltaConAparte * 100) > 1;
     },
     muestraYaPagado() {
       return !!this.form.forma_pago && !this.soloNotasCredito
@@ -987,11 +1015,21 @@ export default {
         this.form.hay_contado = false;
         return;
       }
+      // Ya pagado aparte (Registrar pago): no hay nada que marcar. Antes se
+      // proponía pagar el total otra vez y el gasto quedaba al doble.
+      if (this.pagadoAparte > 0.009 && this.faltaConAparte <= 0.009 && !this.form.pagos_contado.length && !pagaConCheques(this.form.forma_pago)) {
+        this.form.ya_pagado = false;
+        this.toast.info(`Este gasto ya está pagado: tiene $${this.fmtIva(this.pagadoAparte)} pagados aparte: ${this.textoAparte}. ` +
+          "Para cambiar cómo se pagó, borrá ese pago en 💳 Pagos del gasto y después marcá «Ya está pagado».", { timeout: 12000 });
+        return;
+      }
       this.form.hay_contado = true;
       if (!this.form.pagos_contado.length && !pagaConCheques(this.form.forma_pago)) {
+        // Con algo pagado aparte se propone lo que falta, y no sigue al total.
+        const propuesto = this.pagadoAparte > 0.009 ? this.faltaConAparte : this.totalDelGasto;
         this.form.pagos_contado.push({
           // Nunca un pago negativo: con una nota de crédito que pasa la factura no hay nada que pagar.
-          medio: this.form.forma_pago, importe: this.totalDelGasto > 0 ? this.totalDelGasto : "", fecha: this.form.fecha || hoyArgentina(), auto: true,
+          medio: this.form.forma_pago, importe: propuesto > 0 ? propuesto : "", fecha: this.form.fecha || hoyArgentina(), auto: !(this.pagadoAparte > 0.009),
         });
       }
     },
@@ -999,7 +1037,7 @@ export default {
     agregarPago(medio) {
       this.form.hay_contado = true;
       for (const p of this.form.pagos_contado) p.auto = false;
-      const falta = this.faltaPagar > 0 ? Math.round(this.faltaPagar * 100) / 100 : "";
+      const falta = this.faltaConAparte > 0 ? Math.round(this.faltaConAparte * 100) / 100 : "";
       this.form.pagos_contado.push({ medio, importe: falta, fecha: this.form.fecha || hoyArgentina(), auto: false });
     },
     quitarPago(i) {
@@ -1014,7 +1052,7 @@ export default {
     // en el momento se queda como parte del pago.
     pagarConCheque(tipo) {
       for (const p of this.form.pagos_contado) p.auto = false;
-      const falta = this.faltaPagar;
+      const falta = this.faltaConAparte;
       if (!pagaConCheques(this.form.forma_pago)) this.form.forma_pago = tipo;
       else if (this.form.forma_pago !== tipo && this.form.cheques.length) {
         this.toast.info(`Los cheques de este gasto son ${this.form.forma_pago === "echeq" ? "echeqs" : "físicos"}: se agrega uno igual.`);
@@ -1242,6 +1280,8 @@ export default {
           pagos_contado: (g.pagos_contado || []).map((p) => ({
             medio: p.medio, importe: this.aMoneda(p.importe, g), fecha: (p.fecha || "").slice(0, 10),
           })),
+          pagos_aparte: pagosAparteDe(g, this.aMoneda),
+          contado_inicial: sumaAparte((g.pagos_contado || []).map((p) => ({ importe: this.aMoneda(p.importe, g) }))),
           // Las facturas viajan con su id: el backend actualiza las que ya
           // estaban (conservando el IVA que trajo ARCA) y borra las que se sacan.
           facturas: (g.facturas || []).map((f) => ({
@@ -1390,6 +1430,10 @@ export default {
         this.toast.warning("Poné el importe de cada pago hecho en el momento, o sacá el que sobra");
         return;
       }
+      if (this.pagaDosVeces) {
+        this.toast.warning(mensajePagaDosVeces(this.form.pagos_aparte, this.fmtIva), { timeout: 15000 });
+        return;
+      }
       if (this.pagadoDeMas > 0.009 && !this.form.saldo_a_favor) {
         this.toast.warning(
           `Lo pagado pasa el comprobante por $${this.fmtIva(this.pagadoDeMas)}: marcá que la diferencia queda a favor ` +
@@ -1514,6 +1558,7 @@ export default {
 .saldo-a-favor { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.35); font-size: 0.87rem; }
 .saldo-a-favor label { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; cursor: pointer; }
 .saldo-a-favor small { display: block; margin-top: 4px; color: var(--color-text-muted, #64748b); }
+.pago-aparte { margin: 6px 0 0; font-size: 0.8rem; color: #1e3a5f; }
 .ya-pagado-nota { margin: 12px 0 0; font-size: 0.8rem; color: var(--color-text-muted); }
 .contado-box { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(21,128,61,0.08); }
 .contado-check { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.88rem; cursor: pointer; }

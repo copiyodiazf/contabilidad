@@ -28,6 +28,7 @@ import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.j
 import { pasaMasDeUnCentavo,
   imputacionesDe, calcularSaldo, ImputacionExcedidaError, responderSiImputacionExcedida,
   enChequesPendientes, MEDIOS_CONTADO, verificarQueNoExcede, responderSiExceso,
+  partesContadoDe, resumirContado,
 } from "../utils/pagos.js";
 import { propagarAlGrupo, estaAnulado, pagaConCheques, recalcularMontoDeGasto } from "../utils/cheques.js";
 import FacturaGasto from "../models/FacturaGasto.js";
@@ -522,16 +523,33 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), async (req, res
   }
 });
 
-// Un pago que es parte de un gasto con cheques (origen "contado") cambia lo
-// que vale ese gasto: anularlo o borrarlo lo baja. Se llama después de tocarlo.
-async function refrescarGastosDelPago(pagoId, transaction) {
-  const imputaciones = await PagoImputacion.findAll({
-    where: { pago_id: pagoId, gasto_id: { [Op.ne]: null } },
-    attributes: ["gasto_id"], raw: true, transaction,
-  });
-  for (const { gasto_id } of imputaciones) {
-    const g = await Gasto.findByPk(gasto_id, { attributes: ["id", "forma_pago"], transaction });
-    if (g && pagaConCheques(g.forma_pago)) await recalcularMontoDeGasto(g.id, transaction);
+// Los gastos a los que un pago les imputa (de obra y de la oficina).
+async function gastosDelPago(pagoId, transaction) {
+  const imps = await PagoImputacion.findAll({ where: { pago_id: pagoId }, attributes: ["gasto_id", "gasto_admin_id"], raw: true, transaction });
+  return { gastos: [...new Set(imps.map((i) => i.gasto_id).filter(Boolean))], admin: [...new Set(imps.map((i) => i.gasto_admin_id).filter(Boolean))] };
+}
+
+// Un pago hecho en el momento (origen "contado") es parte del gasto: anularlo
+// o borrarlo baja lo que el gasto vale si se paga con cheques, y cambia lo que
+// dice tener pagado en el momento. Antes eso último quedaba viejo: al borrar
+// la transferencia desde Pagos del gasto, el gasto seguía diciendo "pagado en
+// el momento: $ 125.450", el costo del mes la seguía contando, y al corregirlo
+// «Ya está pagado» la volvía a cargar (Falube, 16/12/2026). Se llama después
+// de tocar el pago.
+async function refrescarGastosDelPago({ gastos = [], admin = [] }, transaction) {
+  for (const id of gastos) {
+    const g = await Gasto.findByPk(id, { transaction });
+    if (!g) continue;
+    if (pagaConCheques(g.forma_pago)) await recalcularMontoDeGasto(g.id, transaction);
+    const { monto, medio } = resumirContado(await partesContadoDe({ gasto_id: id }, transaction));
+    await g.reload({ transaction });
+    await g.update({ monto_contado: monto || null, medio_contado: monto ? medio : null }, { transaction });
+  }
+  for (const id of admin) {
+    const g = await GastoAdministrativo.findByPk(id, { transaction });
+    if (!g) continue;
+    const { monto, medio } = resumirContado(await partesContadoDe({ gasto_admin_id: id }, transaction));
+    await g.update({ monto_contado: monto || null, medio_contado: monto ? medio : null }, { transaction });
   }
 }
 
@@ -567,7 +585,7 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), async (req, r
         await sincronizarChequeDelPago(pago, { transaction: t, usuarioId: req.user?.id ?? null });
         await sincronizarMovimientosDePago(pago, { transaction: t });
       }
-      if (pago.origen === "contado") await refrescarGastosDelPago(pago.id, t);
+      if (pago.origen === "contado") await refrescarGastosDelPago(await gastosDelPago(pago.id, t), t);
       if (pago.caja_id) await verificarSaldoDeCaja(pago.caja_id, { transaction: t });
     });
 
@@ -649,19 +667,14 @@ router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
       await quitarMovimientosDePago(pago.id, { transaction: t });
       await quitarDeudaDelPago(pago.id, { transaction: t });
       const eraParteDelGasto = pago.origen === "contado";
-      const gastos = eraParteDelGasto
-        ? (await PagoImputacion.findAll({ where: { pago_id: pago.id }, attributes: ["gasto_id"], raw: true, transaction: t }))
-            .map((i) => i.gasto_id).filter(Boolean)
-        : [];
+      const duenios = eraParteDelGasto ? await gastosDelPago(pago.id, t) : null;
       await PagoImputacion.destroy({ where: { pago_id: pago.id }, transaction: t });
       // Si usaba el saldo a favor con el proveedor, ese saldo vuelve a estar.
       await UsoSaldoAFavor.destroy({ where: { pago_id: pago.id }, transaction: t });
       await pago.destroy({ transaction: t });
-      // Si era una parte pagada en el momento, el gasto vale eso menos.
-      for (const id of gastos) {
-        const g = await Gasto.findByPk(id, { attributes: ["id", "forma_pago"], transaction: t });
-        if (g && pagaConCheques(g.forma_pago)) await recalcularMontoDeGasto(g.id, t);
-      }
+      // Si era una parte pagada en el momento, el gasto vale eso menos (con
+      // cheques) y deja de decir que la tiene.
+      if (duenios) await refrescarGastosDelPago(duenios, t);
     });
 
     res.json({ message: "Pago eliminado" });

@@ -19,7 +19,9 @@ import { Op } from "sequelize";
 import Gasto from "../models/Gasto.js";
 import GastoAdministrativo from "../models/GastoAdministrativo.js";
 import UsoSaldoAFavor from "../models/UsoSaldoAFavor.js";
-import { imputacionesDe, calcularSaldo, enChequesPendientes } from "./pagos.js";
+import Pago from "../models/Pago.js";
+import PagoImputacion from "../models/PagoImputacion.js";
+import { imputacionesDe, calcularSaldo, enChequesPendientes, partesContadoDe, resumirContado } from "./pagos.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 const soloDigitos = (v) => String(v ?? "").replace(/\D/g, "");
@@ -169,4 +171,80 @@ export async function fijarSaldoAFavor({ gasto, campoMonto, duenio, base, acepta
   const saldo = exceso && acepta ? exceso : null;
   await gasto.update({ [campoMonto]: r2(Number(base) + (saldo || 0)), saldo_a_favor: saldo }, { transaction });
   return saldo;
+}
+
+// ── Pagar dos veces lo mismo al corregir un gasto ─────────────────────────
+const MEDIO_PAGO = { transferencia: "transferencia", efectivo: "efectivo", debito_automatico: "débito automático",
+  cheque: "cheque", echeq: "echeq", saldo_a_favor: "saldo a favor", tarjeta: "tarjeta" };
+
+/**
+ * Los pagos de un gasto registrados aparte de su carga: desde Registrar pago,
+ * los de la carga de una planilla, el saldo a favor usado, lo que pagó un socio.
+ * No son lo pagado en el momento (origen "contado", que el formulario muestra
+ * en «Ya está pagado») ni el pago de un cheque debitado (el cheque está en el
+ * formulario). La pantalla los muestra al corregir el gasto.
+ */
+export async function pagosAparte(duenio, transaction) {
+  const [campo, id] = Object.entries(duenio)[0];
+  return (await pagosAparteDe(campo, [id], transaction)).get(id) || [];
+}
+
+// Lo mismo para muchos gastos de una (la lista de gastos de la oficina):
+// Map id → pagos. `campo`: "gasto_id" o "gasto_admin_id".
+export async function pagosAparteDe(campo, ids, transaction) {
+  const mapa = new Map();
+  if (!ids || !ids.length) return mapa;
+  const imputaciones = await PagoImputacion.findAll({
+    where: { [campo]: { [Op.in]: ids } },
+    include: [{
+      model: Pago, as: "pago", required: true,
+      where: { estado: { [Op.ne]: "anulado" }, cheque_id: null, origen: { [Op.notIn]: ["contado", "cheque"] } },
+    }],
+    transaction,
+  });
+  for (const i of imputaciones) {
+    const id = i[campo];
+    if (!mapa.has(id)) mapa.set(id, []);
+    mapa.get(id).push({
+      pago_id: i.pago_id, importe: r2(i.importe), medio: i.pago.medio, estado: i.pago.estado,
+      fecha: String(i.pago.fecha).slice(0, 10), detalle: i.pago.observaciones || i.pago.referencia || null,
+      // Lo que pagó un socio, otra empresa o la caja de un socio se elige en
+      // «¿Quién lo pagó?», no en «Ya está pagado».
+      quien: i.pago.socio_id || i.pago.rendicion_id ? "socio" : i.pago.pagado_por_tercero ? "otra_empresa" : i.pago.caja_id ? "caja" : null,
+    });
+  }
+  for (const lista of mapa.values()) lista.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.pago_id - b.pago_id);
+  return mapa;
+}
+
+/**
+ * Al corregir un gasto, «Ya está pagado» no puede volver a pagar lo que ya
+ * estaba pagado aparte. El formulario solo conoce lo pagado en el momento:
+ * en un gasto pagado desde Registrar pago, o cargado desde la planilla, tildar
+ * «Ya está pagado» proponía pagar el total otra vez. El gasto quedaba al doble,
+ * con la mitad a favor del proveedor después de un «¿Dejar la diferencia a
+ * favor?» que nadie entendía (Aylen, Falube, 16/12/2026: Punto Noa, dos veces
+ * en 15 minutos, y terminó borrando y cargando el gasto de nuevo).
+ * Se rechaza solo si esta corrección agregó plata pagada en el momento y con
+ * eso el gasto se pasa: lo que ya estaba pagado de más no lo frena.
+ * Se llama después de sincronizar los pagos, así no cuenta el pago de un socio
+ * que la corrección acaba de sacar.
+ */
+export async function verificarQueNoSePagaDosVeces({ duenio, base, contadoAntes = 0, transaction }) {
+  const contadoAhora = resumirContado(await partesContadoDe(duenio, transaction)).monto;
+  const agregado = r2(contadoAhora - (Number(contadoAntes) || 0));
+  if (!(agregado > 0.01)) return;
+  if (!excesoSobre(base, await pagadoDe(duenio, transaction))) return;
+  const aparte = await pagosAparte(duenio, transaction);
+  const totalAparte = r2(aparte.reduce((s, p) => s + p.importe, 0));
+  if (!(totalAparte > 0.01)) return;
+  const fecha = (f) => f.split("-").reverse().join("/");
+  const cuales = aparte.slice(0, 3).map((p) => `${MEDIO_PAGO[p.medio] || p.medio} del ${fecha(p.fecha)} por ${pesos(p.importe)}` +
+    (p.detalle ? ` («${String(p.detalle).slice(0, 60)}»)` : "")).join("; ") + (aparte.length > 3 ? `; y ${aparte.length - 3} más` : "");
+  throw new SaldoAFavorError(
+    `Este gasto ya tiene ${pesos(totalAparte)} pagados aparte: ${cuales}. ` +
+    `Lo que se marcó en «Ya está pagado» (${pesos(agregado)}) sería pagarlo otra vez. ` +
+    "Si se pagó de otra forma, primero borrá ese pago desde 💳 Pagos del gasto y después marcá «Ya está pagado»; " +
+    "si no, destildá «Ya está pagado» y guardá.",
+    400, "YA_PAGADO");
 }

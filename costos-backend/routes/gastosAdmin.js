@@ -15,7 +15,7 @@ import { anotarProveedor } from "../utils/listadoProveedores.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { ajustarPagosDeChequesDe } from "../utils/pagosDeCheques.js";
 import { completarChequesVinculados } from "../utils/chequesSinGasto.js";
-import { claveProveedor, excesoSobre, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
+import { claveProveedor, excesoSobre, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, verificarQueNoSePagaDosVeces, pagosAparteDe, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
 import { borrarGastoAdmin } from "../utils/borrarGastoAdmin.js";
 import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import {
@@ -394,6 +394,9 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     const porId = await saldosDe("gasto_admin_id", gastos.map((g) => g.id));
     // Las partes pagadas en el momento (pago mixto), para la edición.
     const contado = await partesContadoPorComprobante("gasto_admin_id", gastos.map((g) => g.id));
+    // Y lo pagado aparte (Registrar pago, la carga de una planilla): al editar,
+    // «Ya está pagado» no lo vuelve a proponer.
+    const aparte = await pagosAparteDe("gasto_admin_id", gastos.map((g) => g.id));
     // La empresa que pagó por nosotros (utils/pagosDeOtraEmpresa.js): la deuda
     // atada al pago que dejó el formulario.
     const deudas = await ObligacionRelacionada.findAll({
@@ -413,6 +416,7 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       rendicion: rendicionDe.get(g.id) || null,
       pago: calcularSaldo(g.monto, porId.get(g.id) || []),
       pagos_contado: contado.get(g.id) || [],
+      pagos_aparte: aparte.get(g.id) || [],
       ...(pagosEnRango ? { pagos_en_rango: pagosEnRango.get(g.id) || [] } : {}),
     })));
   } catch (err) {
@@ -968,6 +972,9 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
     const contado = delCuerpo.vino
       ? { ...delCuerpo, toca: true }
       : { partes: [], monto: Number(gasto.monto_contado || 0), medio: gasto.medio_contado, valido: true, toca: false };
+    // Lo pagado en el momento antes de corregir: si la corrección agrega y el
+    // gasto ya estaba pagado aparte, sería pagarlo dos veces (verificarQueNoSePagaDosVeces).
+    const contadoAntes = resumirContado(await partesContadoDe({ gasto_admin_id: gasto.id })).monto;
     if (req.body.pagado_por_cuenta_id && contado.toca && contado.monto > 0) return res.status(400).json({ message: OTRA_EMPRESA_Y_CONTADO });
     if (req.body.pagado_por_caja_id && contado.toca && contado.monto > 0) return res.status(400).json({ message: CAJA_Y_CONTADO });
     // Lo que vale el comprobante (sin lo que quedó a favor con el proveedor),
@@ -1171,6 +1178,7 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), upload.array(
       // Lo que vale: el comprobante más lo pagado de más. Mira todo lo pagado:
       // una póliza pagada y anulada después con una nota de crédito por el
       // total deja a favor lo que se había pagado.
+      await verificarQueNoSePagaDosVeces({ duenio: { gasto_admin_id: gasto.id }, base: baseComprobante, contadoAntes, transaction: t });
       await fijarSaldoAFavor({ gasto, campoMonto: "monto", duenio: { gasto_admin_id: gasto.id },
         base: baseComprobante, acepta: aceptaSaldoAFavor, transaction: t });
       if (Number(gasto.saldo_a_favor) > 0 && !claveProveedor(gasto)) {

@@ -55,7 +55,7 @@ const includeClasificacion = [
 ];
 import { anotarProveedor } from "../utils/listadoProveedores.js";
 import { completarChequesVinculados, gruposDe, recalcularSobrantes } from "../utils/chequesSinGasto.js";
-import { claveProveedor, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
+import { claveProveedor, fijarSaldoAFavor, mensajePagoDeMas, verificarQueAlcanza, verificarQueNoSePagaDosVeces, pagosAparte, SaldoAFavorError, responderSiSaldoAFavor } from "../utils/saldoAFavor.js";
 import { quitarPagosDeGasto, restaurarPagosDeGasto, responderSiPagoDeGasto, borradoConElGasto } from "../utils/pagosDeGastoBorrado.js";
 import { pagosEnRangoPorGasto } from "../utils/pagosEnRango.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
@@ -347,6 +347,9 @@ router.get("/:id", authMiddleware, puedeVerCostos, async (req, res) => {
       // Las partes que se pagaron en el momento, para que la pantalla de
       // edición las muestre tal cual se cargaron (pueden ser varias).
       pagos_contado: await partesContadoDe({ gasto_id: gasto.id }),
+      // Y lo pagado aparte (Registrar pago, la carga de una planilla): «Ya está
+      // pagado» no lo vuelve a proponer.
+      pagos_aparte: await pagosAparte({ gasto_id: gasto.id }),
     });
   } catch (err) {
     res.status(500).json({ message: "Error al obtener gasto" });
@@ -736,6 +739,9 @@ router.put(
       const contado = delCuerpo.vino
         ? { ...delCuerpo, toca: true }
         : { partes: [], monto: Number(gasto.monto_contado || 0), medio: gasto.medio_contado, valido: true, toca: false };
+      // Lo pagado en el momento antes de corregir: si la corrección agrega y el
+      // gasto ya estaba pagado aparte, sería pagarlo dos veces (verificarQueNoSePagaDosVeces).
+      const contadoAntes = resumirContado(await partesContadoDe({ gasto_id: gasto.id })).monto;
 
       // La moneda: la que venga, o la que tenía.
       let moneda = { moneda: gasto.moneda || "ARS", tipo_cambio: gasto.tipo_cambio };
@@ -1012,6 +1018,7 @@ router.put(
           const guardadas = await FacturaGasto.findAll({ where: { gasto_id: gasto.id }, transaction: t });
           if (guardadas.length || !pagaConCheques(gasto.forma_pago)) {
             const base = guardadas.length ? resumenDeGuardadas(guardadas).monto_total : (baseSinCheques ?? baseAnterior);
+            await verificarQueNoSePagaDosVeces({ duenio: { gasto_id: gasto.id }, base, contadoAntes, transaction: t });
             await fijarSaldoAFavor({ gasto, campoMonto: "monto_total", duenio: { gasto_id: gasto.id },
               base, acepta: aceptaSaldoAFavor, transaction: t });
           }
