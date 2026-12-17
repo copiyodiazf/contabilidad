@@ -45,7 +45,7 @@ import { validar } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { FORMAS_CON_CHEQUES, unirCompartidos, propagarAlGrupo } from "../utils/cheques.js";
 import { registrarPagosDeCheque, anularPagosDeCheque } from "../utils/pagosDeCheques.js";
-import { loteBancario, registrarGastoBancario, corregirGastoBancario } from "../utils/gastosBancariosExtracto.js";
+import { loteBancario, registrarGastoBancario, corregirGastoBancario, LoteBancarioError } from "../utils/gastosBancariosExtracto.js";
 import { mensajeParaPantalla } from "../utils/mensajeDeError.js";
 
 const router = express.Router();
@@ -921,6 +921,9 @@ router.post("/:id/registrar-bancarios", authMiddleware, hasRole(["admin", "opera
     res.json({ registrados, corregidos, conciliados, enganchados, ...(await armarDetalle(req.params.id)) });
   } catch (err) {
     if (responderSiPeriodoCerrado(res, err)) return;
+    // Lo que se corrige desde el gasto es un aviso, no una falla: antes salía
+    // como error 500 y la contadora lo reintentaba tres veces (MDF, 16/12/2026).
+    if (err instanceof LoteBancarioError) return res.status(409).json({ message: err.message });
     console.error(err);
     res.status(500).json({ message: mensajeParaPantalla(err, "Error al registrar los gastos del banco") });
   }

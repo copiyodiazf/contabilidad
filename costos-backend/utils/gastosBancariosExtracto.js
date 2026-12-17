@@ -450,26 +450,37 @@ export async function registrarGastoBancario({ item, banco, usuarioId, transacti
   return g;
 }
 
+// Lo que el lote no puede hacer solo y la contadora tiene que corregir desde
+// el gasto: es un aviso para ella, no una falla del servidor (409).
+export class LoteBancarioError extends Error {}
+
 /**
  * Corrige el importe del gasto del banco del mes con el total del extracto.
  * Solo el gasto "según extracto": sin IVA discriminado y con a lo sumo un pago
  * que lo cubre entero (lo que deja el formulario o el lote). Si tiene otra
  * cosa, se corrige a mano desde el gasto: acá no se adivina.
+ * IVA discriminado es IVA de verdad. Un gasto sin comprobante guarda el neto
+ * gravado igual al monto y el IVA en cero: antes se miraba también el neto, y
+ * ningún impuesto del banco cargado desde el formulario se podía corregir
+ * («tiene IVA discriminado», BSE de septiembre de MDF, 16/12/2026).
  */
 export async function corregirGastoBancario({ item, banco, usuarioId, transaction }) {
   const g = await GastoAdministrativo.findByPk(item.destino_id, { transaction });
-  if (!g) throw new Error(`El gasto "${item.gasto}" ya no existe.`);
-  if (Math.abs(Number(g.monto) - item.importe_sistema) >= 0.01) throw new Error(`El gasto "${g.descripcion}" cambió desde que se abrió el resumen.`);
-  if (Number(g.iva) > 0 || Number(g.neto_gravado) > 0) throw new Error(`El gasto "${g.descripcion}" tiene IVA discriminado: corregilo desde el gasto.`);
+  if (!g) throw new LoteBancarioError(`El gasto "${item.gasto}" ya no existe.`);
+  if (Math.abs(Number(g.monto) - item.importe_sistema) >= 0.01) throw new LoteBancarioError(`El gasto "${g.descripcion}" cambió desde que se abrió el resumen.`);
+  if (Number(g.iva) >= 0.01) throw new LoteBancarioError(`El gasto "${g.descripcion}" tiene IVA discriminado ($ ${fmt(g.iva)}): corregilo desde el gasto.`);
   const imputaciones = await PagoImputacion.findAll({ where: { gasto_admin_id: g.id }, include: [{ model: Pago, as: "pago", required: true, where: { estado: "confirmado" } }], transaction });
-  if (imputaciones.length > 1) throw new Error(`El gasto "${g.descripcion}" tiene ${imputaciones.length} pagos: corregilo a mano desde el gasto.`);
+  if (imputaciones.length > 1) throw new LoteBancarioError(`El gasto "${g.descripcion}" tiene ${imputaciones.length} pagos: corregilo a mano desde el gasto.`);
   const imp = imputaciones[0];
   if (imp) {
     const otras = await PagoImputacion.count({ where: { pago_id: imp.pago_id }, transaction });
-    if (otras > 1 || Math.abs(Number(imp.importe) - Number(g.monto)) >= 0.01) throw new Error(`El pago del gasto "${g.descripcion}" cubre otras cosas: corregilo a mano desde el gasto.`);
+    if (otras > 1 || Math.abs(Number(imp.importe) - Number(g.monto)) >= 0.01) throw new LoteBancarioError(`El pago del gasto "${g.descripcion}" cubre otras cosas: corregilo a mano desde el gasto.`);
   }
   const antes = Number(g.monto);
-  await g.update({ monto: item.importe }, { transaction });
+  // Sin IVA, el neto gravado es el monto (menos lo no gravado): acompaña la corrección.
+  const datos = { monto: item.importe };
+  if (Number(g.neto_gravado) > 0) datos.neto_gravado = r2(Math.max(0, item.importe - Number(g.no_gravado || 0)));
+  await g.update(datos, { transaction });
   if (imp) {
     await imp.update({ importe: item.importe }, { transaction });
     await imp.pago.update({ importe: item.importe }, { transaction });
