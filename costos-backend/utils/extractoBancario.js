@@ -148,7 +148,37 @@ export function detectarColumnas(filas) {
 function abrirLibro(buffer) {
   const b = buffer || [];
   const esBinario = (b[0] === 0x50 && b[1] === 0x4b) || (b[0] === 0xd0 && b[1] === 0xcf);
+  const deDos = esBinario ? null : textoDeDos(buffer);
+  if (deDos !== null) return XLSX.read(deDos, { type: "string", cellDates: true, raw: true });
   return XLSX.read(buffer, { type: "buffer", cellDates: true, raw: !esBinario });
+}
+
+// La página de códigos 850 (la de DOS), de 0x80 a 0xFF.
+const CP850 = "ÇüéâäàåçêëèïîìÄÅ" + "ÉæÆôöòûùÿÖÜø£Ø×ƒ" + "áíóúñÑªº¿®¬½¼¡«»" + "░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐" +
+  "└┴┬├─┼ãÃ╚╔╩╦╠═╬¤" + "ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀" + "ÓßÔÒõÕµþÞÚÛÙýÝ¯´" + "­±‗¾¶§÷¸°¨·¹³²■ ";
+// Las letras del castellano en la 850 que en Windows-1252 son signos que un
+// extracto no trae: é ü É á í ó ú ñ Ñ ª º Á Ü.
+const LETRAS_850 = new Set([0x82, 0x81, 0x90, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xb5, 0x9a]);
+
+// Un CSV guardado desde Excel como «CSV (MS-DOS)» viene en la página 850, no en
+// UTF-8 ni en Windows-1252. Así subió la contadora de MDF el Galicia de agosto
+// («extracto agosto1.csv», 17/12/2026): «Débitos» y «Créditos» llegaban con un
+// signo en lugar de la é, los títulos no se reconocían y la hoja se leía como
+// si no los tuviera. Se perdían el banco y las leyendas (a quién se pagó y su
+// CUIT), y el lote, sin banco, miraba también los impuestos del BSE. Devuelve
+// el texto si el archivo es de DOS; si no (UTF-8, o Windows-1252, con sus
+// letras de 0xC0 en adelante), null y se lee como siempre.
+function textoDeDos(buffer) {
+  try { new TextDecoder("utf-8", { fatal: true }).decode(buffer); return null; } catch { /* no es UTF-8 */ }
+  let deDos = 0, deWindows = 0;
+  for (const x of buffer) {
+    if (LETRAS_850.has(x)) deDos++;
+    else if (x >= 0xc0) deWindows++;
+  }
+  if (deDos === 0 || deDos <= deWindows) return null;
+  let s = "";
+  for (const x of buffer) s += x < 0x80 ? String.fromCharCode(x) : CP850[x - 0x80];
+  return s;
 }
 
 // La primera hoja de la planilla (el formato de un banco: una sola hoja).
