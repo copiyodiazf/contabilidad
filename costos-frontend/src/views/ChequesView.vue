@@ -187,7 +187,7 @@
           <label>Estado</label>
           <select v-model="filtros.estado">
             <option value="">Todos</option>
-            <option value="pendiente">Pendiente</option>
+            <option value="pendiente">Pendiente (y rechazados sin reemplazo)</option>
             <option value="pagado">Pagado</option>
             <option value="rechazado">Rechazado</option>
             <option value="anulado">Anulado</option>
@@ -295,6 +295,7 @@
                 <td>
                   <span :class="['badge', `badge-${ch.estado}`]">{{ ch.estado }}</span>
                   <span v-if="ch.fecha_pago" class="sub bloque">debitado {{ formatFecha(ch.fecha_pago) }}</span>
+                  <span v-if="ch.estado === 'pagado' && ch.fecha_rechazo" class="sub bloque">rechazado el {{ formatFecha(ch.fecha_rechazo) }}{{ ch.motivo_rechazo ? ` (${ch.motivo_rechazo})` : '' }} y debitado después</span>
                   <template v-if="ch.estado === 'rechazado'">
                     <span class="sub bloque">{{ formatFecha(ch.fecha_rechazo) }}{{ ch.motivo_rechazo ? ` · ${ch.motivo_rechazo}` : '' }}</span>
                     <span v-if="ch.reemplazadoPor" class="sub bloque">reemplazado por N° {{ ch.reemplazadoPor.numero }}</span>
@@ -313,6 +314,10 @@
                   </button>
                   <button v-if="ch.estado === 'rechazado' && authStore.canModify" @click="deshacerRechazo(ch)" class="btn-sm btn-ok" title="Deshacer rechazo">
                     <i class="fas fa-rotate-left"></i>
+                  </button>
+                  <!-- Rebotó y después se cobró: el débito, con el rechazo en la historia. -->
+                  <button v-if="ch.estado === 'rechazado' && !ch.reemplazadoPor && authStore.canModify" @click="abrirDebito(ch)" class="btn-sm btn-ok" title="Registrar débito (rebotó y después se cobró)">
+                    <i class="fas fa-check"></i>
                   </button>
                   <button v-if="['pendiente', 'pagado'].includes(ch.estado) && authStore.canModify" @click="anularCheque(ch)" class="btn-sm btn-anular" title="Anular">
                     <i class="fas fa-ban"></i>
@@ -441,7 +446,7 @@
     <div v-if="debitando" class="modal-overlay" @click.self="debitando = null">
       <div class="modal-box">
         <div class="modal-header">
-          <h3>{{ debitando.estado === 'pagado' ? 'Fecha de débito' : 'Marcar debitado' }} · N° {{ debitando.numero }}</h3>
+          <h3>{{ debitando.estado === 'pagado' ? 'Fecha de débito' : debitando.estado === 'rechazado' ? 'Registrar débito' : 'Marcar debitado' }} · N° {{ debitando.numero }}</h3>
           <button @click="debitando = null" class="modal-close">✕</button>
         </div>
         <div style="padding:20px;">
@@ -449,15 +454,19 @@
             ${{ formatMonto(debitando.importe) }} · vence {{ formatFecha(debitando.fecha_vencimiento) }}
             <template v-if="debitando.beneficiario"> · {{ debitando.beneficiario }}</template>
           </p>
+          <p v-if="debitando.estado === 'rechazado'" class="sub">
+            Se rechazó el {{ formatFecha(debitando.fecha_rechazo) }}<template v-if="debitando.motivo_rechazo"> ({{ debitando.motivo_rechazo }})</template>.
+            Si después se cobró, poné la fecha en que se debitó. El rechazo queda anotado en el cheque.
+          </p>
           <div class="form-group">
             <label>Se debitó el *</label>
-            <input type="date" v-model="fechaDebito" :max="hoy" />
+            <input type="date" v-model="fechaDebito" :max="hoy" :min="debitando.estado === 'rechazado' ? debitando.fecha_rechazo : null" />
             <small class="sub">El gasto queda pagado en esta fecha, y en esta fecha sale la plata en el flujo de caja.</small>
           </div>
           <p v-if="debitando.compartido" class="sub">Paga varias facturas: el cheque se debita entero.</p>
           <button class="btn-action" style="width:100%;" :disabled="loading || !fechaDebito" @click="confirmarDebito">
             <span v-if="loading"><i class="fas fa-spinner fa-spin"></i> Guardando…</span>
-            <span v-else><i class="fas fa-check"></i> {{ debitando.estado === 'pagado' ? 'Guardar la fecha' : 'Marcar debitado' }}</span>
+            <span v-else><i class="fas fa-check"></i> {{ debitando.estado === 'pagado' ? 'Guardar la fecha' : debitando.estado === 'rechazado' ? 'Registrar débito' : 'Marcar debitado' }}</span>
           </button>
         </div>
       </div>
@@ -1128,16 +1137,26 @@ export default {
     abrirDebito(ch) {
       this.debitando = ch;
       const venc = String(ch.fecha_vencimiento || "").slice(0, 10);
-      this.fechaDebito = ch.estado === "pagado" && ch.fecha_pago ? String(ch.fecha_pago).slice(0, 10) : (venc && venc <= this.hoy ? venc : this.hoy);
+      // Un rechazado que después se cobró: la fecha la elige ella (es otra que el vencimiento).
+      this.fechaDebito = ch.estado === "rechazado" ? ""
+        : ch.estado === "pagado" && ch.fecha_pago ? String(ch.fecha_pago).slice(0, 10) : (venc && venc <= this.hoy ? venc : this.hoy);
     },
     async confirmarDebito() {
       const ch = this.debitando;
       if (!this.fechaDebito) return this.toast.warning("Elegí la fecha en que se debitó.");
       if (this.fechaDebito > this.hoy) return this.toast.warning("La fecha de débito no puede ser posterior a hoy.");
+      if (ch.estado === "rechazado" && ch.fecha_rechazo && this.fechaDebito < String(ch.fecha_rechazo).slice(0, 10)) {
+        return this.toast.warning("El débito no puede ser anterior al rechazo.");
+      }
       this.loading = true;
       try {
-        await api.put(`/cheques/${ch.id}`, { estado: "pagado", fecha_pago: this.fechaDebito });
-        this.toast.success(`Cheque N° ${ch.numero} debitado el ${this.formatFecha(this.fechaDebito)}`);
+        if (ch.estado === "rechazado") {
+          const { data } = await api.post(`/cheques/${ch.id}/redepositar`, { fecha: this.fechaDebito });
+          this.toast.success(data.message);
+        } else {
+          await api.put(`/cheques/${ch.id}`, { estado: "pagado", fecha_pago: this.fechaDebito });
+          this.toast.success(`Cheque N° ${ch.numero} debitado el ${this.formatFecha(this.fechaDebito)}`);
+        }
         this.debitando = null;
         this.cargarCheques();
         this.cargarChequesSemana();

@@ -16,7 +16,7 @@ import {
   vincularReemplazo, responderSiReemplazo, recalcularMontoDeGasto, pagaConCheques, numeroSinCeros,
 } from "../utils/cheques.js";
 import { registrarPagosDeCheque, anularPagosDeCheque, ajustarPagosDeCheques, registrarPagosDeChequesDebitados } from "../utils/pagosDeCheques.js";
-import { rechazarCheque, deshacerRechazo, RechazoError } from "../utils/rechazoCheques.js";
+import { rechazarCheque, deshacerRechazo, redepositarCheque, RechazoError } from "../utils/rechazoCheques.js";
 import { responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { verificarQueNoExcede, responderSiExceso } from "../utils/pagos.js";
 import { revaluarChequesDelGastoDe } from "../utils/moneda.js";
@@ -87,7 +87,13 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     } = req.query;
 
     const where = {};
-    if (estado) where.estado = estado;
+    const y = [];
+    // Un rechazado sin reemplazo también está pendiente: la deuda sigue y falta
+    // resolverlo (volverlo a depositar, reemplazarlo o pagar de otra forma).
+    // Antes la lista, que arranca en "pendiente", no lo mostraba, y Aylen no
+    // encontraba el 16511534 de Handorf para registrar su nuevo débito (17/12/2026).
+    if (estado === "pendiente") y.push({ [Op.or]: [{ estado: "pendiente" }, { estado: "rechazado", reemplazado_por_id: null }] });
+    else if (estado) where.estado = estado;
     if (beneficiario) where.beneficiario = like(beneficiario);
     if (concepto) where.concepto = like(concepto);
     if (banco) where.banco = like(banco);
@@ -110,11 +116,12 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     // El número de factura vive en el gasto padre, que puede ser de obra o
     // administrativo: hay que buscarlo en los dos lados.
     if (nro_comprobante) {
-      where[Op.or] = [
+      y.push({ [Op.or]: [
         { "$gasto.nro_comprobante$": like(nro_comprobante) },
         { "$gastoAdmin.nro_comprobante$": like(nro_comprobante) },
-      ];
+      ] });
     }
+    if (y.length) where[Op.and] = y;
 
     const cheques = await Cheque.findAll({
       where,
@@ -744,6 +751,24 @@ router.post("/:id/deshacer-rechazo", authMiddleware, hasRole(["admin", "operator
     if (responderSiPeriodoCerrado(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al deshacer el rechazo" });
+  }
+});
+
+// POST /api/cheques/:id/redepositar — body: { fecha }
+// «Registrar débito»: el rechazado se volvió a presentar y se cobró (utils/rechazoCheques.js).
+router.post("/:id/redepositar", authMiddleware, hasRole(["admin", "operator"]), async (req, res) => {
+  try {
+    const cheque = await Cheque.findByPk(req.params.id);
+    if (!cheque) return res.status(404).json({ message: "Cheque no encontrado" });
+    const fecha = req.body?.fecha;
+    if (!validar(res, [[esFecha(fecha) && esFechaNoFutura(fecha), "La fecha del débito es inválida o posterior a hoy"]])) return;
+    await sequelize.transaction((t) => redepositarCheque(cheque, { fecha, usuarioId: req.user?.id ?? null, transaction: t }));
+    res.json({ message: `El cheque N° ${cheque.numero} quedó debitado el ${String(fecha).split("-").reverse().join("/")}, con el rechazo en su historia.` });
+  } catch (err) {
+    if (err instanceof RechazoError) return res.status(400).json({ message: err.message });
+    if (responderSiPeriodoCerrado(res, err)) return;
+    console.error(err);
+    res.status(500).json({ message: "Error al registrar el débito" });
   }
 });
 

@@ -8,6 +8,9 @@
 //   3. Normalmente se entrega otro cheque (o se paga de otra forma). El nuevo
 //      cheque reemplaza al rechazado: queda en el mismo gasto, por lo mismo, y
 //      el rechazado deja de contar.
+//   4. O el mismo cheque se vuelve a presentar y esta vez se cobra
+//      (redepositarCheque, «Registrar débito» en Cheques): queda debitado en
+//      esa fecha, con el rechazo en su historia.
 //
 // Un cheque que paga varias facturas se rechaza entero: todas sus partes.
 
@@ -20,7 +23,7 @@ import Pago from "../models/Pago.js";
 import PagoImputacion from "../models/PagoImputacion.js";
 import RubroFlujo from "../models/RubroFlujo.js";
 import ConceptoGasto from "../models/ConceptoGasto.js";
-import { anularPagosDeCheque } from "./pagosDeCheques.js";
+import { anularPagosDeCheque, registrarPagosDeCheque, disponibleDe } from "./pagosDeCheques.js";
 import { buscarDuplicado, ChequeDuplicadoError, sumarImportes, recalcularMontoDeGasto } from "./cheques.js";
 import { verificarPeriodo } from "./periodos.js";
 import { calcularReparto } from "../routes/gastosAdmin.js";
@@ -173,3 +176,44 @@ export async function deshacerRechazo(cheque, { transaction }) {
   await recalcularGastos(partes, transaction);
   return partes;
 }
+
+const dmy = (f) => String(f || "").slice(0, 10).split("-").reverse().join("/");
+
+/**
+ * El cheque rechazado se volvió a depositar y esta vez se cobró. Queda
+ * debitado en esa fecha y su gasto, pagado ese día. El rechazo queda en su
+ * historia: la fecha y el motivo se conservan, y la comisión y la multa también
+ * (se cobraron igual).
+ * Antes solo se podía deshacer el rechazo, que lo borraba como si no hubiera
+ * pasado, o cargar un cheque de reemplazo, que no hubo. El 16511534 de Handorf
+ * (Falube) rebotó sin fondos el 27/02 y se cobró el 03/03: Aylen registró el
+ * rechazo y no tenía cómo registrar el débito nuevo (17/12/2026).
+ */
+export async function redepositarCheque(cheque, { fecha, usuarioId = null, transaction }) {
+  const partes = await partesDe(cheque, transaction);
+  if (!partes.every((p) => p.estado === "rechazado")) throw new RechazoError(`El cheque N° ${cheque.numero} no está rechazado.`);
+  if (partes.some((p) => p.reemplazado_por_id)) {
+    throw new RechazoError(`El cheque N° ${cheque.numero} ya tiene un cheque de reemplazo: la deuda la paga ese. Si en realidad se cobró este, primero deshacé el rechazo.`);
+  }
+  const rechazo = String(cheque.fecha_rechazo || "").slice(0, 10);
+  if (rechazo && String(fecha) < rechazo) throw new RechazoError(`El débito no puede ser anterior al rechazo (${dmy(rechazo)}).`);
+  await verificarPeriodo(fecha, transaction, "el débito cae en ese mes");
+  // Si mientras tanto el gasto se pagó de otra forma, el cheque no se cobró de
+  // nuevo: sería pagarlo dos veces.
+  for (const p of partes) {
+    const duenio = p.gasto_id ? { gasto_id: p.gasto_id } : p.gasto_admin_id ? { gasto_admin_id: p.gasto_admin_id } : null;
+    if (!duenio) continue;
+    const disponible = await disponibleDe(duenio, transaction);
+    if (Math.round(Number(p.importe_cancela ?? p.importe) * 100) - Math.round(disponible * 100) > 1) {
+      throw new RechazoError(`El gasto del cheque N° ${p.numero} ya está pagado por otro lado (le quedan $${disponible.toLocaleString("es-AR", { minimumFractionDigits: 2 })} por pagar): si se pagó con otro medio, el cheque no se volvió a cobrar.`);
+    }
+  }
+  const nota = `Rechazado el ${dmy(rechazo)}${cheque.motivo_rechazo ? ` (${cheque.motivo_rechazo})` : ""} y debitado después, el ${dmy(fecha)}.`;
+  for (const p of partes) {
+    await p.update({ estado: "pagado", fecha_pago: fecha, observaciones: [p.observaciones, nota].filter(Boolean).join(" · ").slice(0, 500) }, { transaction });
+  }
+  await recalcularGastos(partes, transaction);
+  await registrarPagosDeCheque(partes[0], { fecha, transaction, usuarioId });
+  return partes;
+}
+

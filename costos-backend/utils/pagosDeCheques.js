@@ -35,7 +35,7 @@ async function partesDe(cheque, { soloEsta, transaction }) {
 }
 
 // Lo que todavía se puede imputar a un gasto (lo no cubierto por otro pago vivo).
-async function disponibleDe(duenio, transaction) {
+export async function disponibleDe(duenio, transaction) {
   const g = duenio.gasto_id
     ? await Gasto.findByPk(duenio.gasto_id, { transaction })
     : await GastoAdministrativo.findByPk(duenio.gasto_admin_id, { transaction });
