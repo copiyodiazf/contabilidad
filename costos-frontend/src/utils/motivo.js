@@ -71,6 +71,7 @@ function queSeHace(config) {
   if (/\/unificar$/.test(ruta)) return `unificar ${que} con otra`;
   if (/\/baja$/.test(ruta)) return `dar de baja ${que}`;
   if (/\/cambiar-obra$/.test(ruta)) return "cambiar de obra a empleados";
+  if (/\/cancelaciones\/\d+\/imputaciones$/.test(ruta)) return "cambiar a qué deudas va una devolución o un cobro";
   if (metodo === "DELETE") return `borrar ${que}`;
   return `corregir ${que}`;
 }

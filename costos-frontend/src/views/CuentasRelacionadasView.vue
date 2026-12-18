@@ -401,7 +401,11 @@
                 </div>
               </td>
               <td class="num"><strong>{{ c.forma === 'materiales' ? 'Valor ' : '' }}{{ simbolo(c.moneda) }} {{ fmt(c.importe) }}</strong></td>
-              <td><button v-if="authStore.isAdmin" class="btn-sm btn-delete" title="Eliminar" @click="borrarCancelacion(c)">🗑</button></td>
+              <td class="acciones-canc">
+                <button v-if="authStore.isAdmin && c.forma !== 'materiales'" class="btn-sm btn-edit" title="Cambiar a qué deudas va"
+                  @click="abrirReimputar(c)">✏️</button>
+                <button v-if="authStore.isAdmin" class="btn-sm btn-delete" title="Eliminar" @click="borrarCancelacion(c)">🗑</button>
+              </td>
             </tr>
           </tbody>
           <tfoot>
@@ -846,6 +850,73 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal: cambiar a qué deudas va una devolución, un cobro o una compensación,
+         sin borrarla. Lo pidió un socio (18/12/2026): la contadora de MDF concilió con
+         Falube a qué deuda fue cada transferencia de julio, julio estaba cerrado y
+         borrarlas las desenganchaba del banco. -->
+    <div v-if="modal === 'reimputar' && formReimp" class="modal-overlay" @click.self="modal = null">
+      <div class="modal-box ancho">
+        <div class="modal-header">
+          <h3>A qué deudas va — {{ formatFecha(formReimp.c.fecha) }}</h3>
+          <button class="modal-close" @click="modal = null">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="ayuda" style="margin-top:0;">
+            <template v-if="formReimp.comp">
+              Es una <strong>compensación</strong>, sin plata. Elegí de los dos lados: tienen que sumar lo mismo, y el total puede cambiar.
+            </template>
+            <template v-else>
+              {{ formReimp.c.sentido === 'pagamos' ? 'Le devolvimos' : 'Nos pagó' }}
+              <strong>{{ simbolo(formReimp.c.moneda) }} {{ fmt(formReimp.c.importe) }}</strong> ({{ labelMedio(formReimp.c.medio) }}).
+              Queda el mismo movimiento, con su fecha, su importe y su enganche con el banco: <strong>el flujo de caja no cambia</strong>.
+              Elegí a qué {{ formReimp.c.sentido === 'pagamos' ? 'deudas' : 'créditos' }} va; tiene que sumar lo mismo.
+            </template>
+          </p>
+          <small v-if="reimpPerdidas.length" class="nota aviso-sobra">
+            Tenía {{ simbolo(formReimp.c.moneda) }} {{ fmt(reimpPerdidas.reduce((s, i) => s + Number(i.importe), 0)) }}
+            en algo que ya no está ({{ reimpPerdidas.map((i) => i.concepto || `#${i.obligacion_id}`).join(', ') }}): elegí a dónde va.
+          </small>
+          <div class="fila">
+            <div class="form-group">
+              <label>Mostrar</label>
+              <input type="month" v-model="formReimp.mes" />
+              <button type="button" class="link" v-if="formReimp.mes" @click="formReimp.mes = ''">todos los meses</button>
+            </div>
+          </div>
+
+          <div v-for="lado in reimpLados" :key="lado.sentido" class="comp-lado">
+            <div class="comp-titulo">
+              <span>{{ lado.titulo }}</span>
+              <strong>{{ simbolo(formReimp.c.moneda) }} {{ fmt(lado.total) }}</strong>
+            </div>
+            <div v-if="!lado.lista.length" class="vacio">Nada para elegir{{ formReimp.mes ? ' en ese mes' : '' }}.</div>
+            <label v-for="o in lado.lista" :key="o.id" :class="['comp-item', { elegido: formReimp.imp[o.id].sel }]">
+              <input type="checkbox" v-model="formReimp.imp[o.id].sel" @change="alElegirReimp(o)" />
+              <span class="comp-desc">
+                <strong>{{ formatFecha(o.fecha) }}</strong> · {{ o.concepto }}
+                <span class="sub bloque">
+                  Puede tomar {{ simbolo(o.moneda) }} {{ fmt(o.disponible) }}
+                  <template v-if="formReimp.imp[o.id].actual"> · hoy le imputa {{ fmt(formReimp.imp[o.id].actual) }}</template>
+                </span>
+              </span>
+              <input v-if="formReimp.imp[o.id].sel" type="number" step="0.01" min="0" :max="o.disponible"
+                v-model="formReimp.imp[o.id].importe" class="comp-importe" @click.stop />
+            </label>
+            <button type="button" class="link" v-if="reimpMetaDe(lado.sentido) > 0" @click="repartirReimp(lado.sentido)">
+              repartir {{ simbolo(formReimp.c.moneda) }} {{ fmt(reimpMetaDe(lado.sentido)) }} desde lo más viejo
+            </button>
+          </div>
+
+          <div class="total">
+            <template v-if="formReimp.comp">Se compensa: $ {{ fmt(Math.min(...reimpLados.map((l) => l.total))) }}</template>
+            <template v-else>Elegido: {{ simbolo(formReimp.c.moneda) }} {{ fmt(reimpLados[0]?.total || 0) }} de {{ fmt(formReimp.c.importe) }}</template>
+            <span v-if="reimpAviso" class="sub bloque aviso-sobra">{{ reimpAviso }}</span>
+          </div>
+          <button class="btn-action" style="width:100%;" :disabled="guardando || !!reimpAviso" @click="guardarReimputar">Guardar</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -886,6 +957,7 @@ export default {
       formOblig: {},
       formCanc: { imputaciones: {}, cheque: {} },
       formComp: null,
+      formReimp: null,
       formEdit: null, catalogo: [],
       cuentasBancarias: [],
     };
@@ -1121,6 +1193,64 @@ export default {
       if (!this.formComp?.mes) return "";
       const [a, m] = this.formComp.mes.split("-").map(Number);
       return new Date(a, m - 1, 1).toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+    },
+    // ── Cambiar a qué deudas va ──
+    // Lo que puede tomar cada deuda: lo pendiente más lo que ya le imputa este
+    // mismo movimiento (las dos mitades, si es una compensación). Las reglas del
+    // servidor: en dinero y en su moneda; en una compensación, pesos, sin
+    // intereses y nada de después de la compensación.
+    reimpCandidatas() {
+      const f = this.formReimp;
+      if (!f) return [];
+      const c = f.c;
+      const fechaC = String(c.fecha).slice(0, 10);
+      const lado = c.sentido === "pagamos" ? "debemos" : "nos_deben";
+      return (this.detalle?.obligaciones || [])
+        .filter((o) => o.tipo !== "materiales" && (f.comp
+          ? (o.moneda || "ARS") === "ARS" && !o.interes_de_id && String(o.fecha).slice(0, 10) <= fechaC
+          : o.sentido === lado && (o.moneda || "ARS") === (c.moneda || "ARS")))
+        .map((o) => ({ ...o, disponible: r2(Number(o.saldo || 0) + (f.imp[o.id]?.actual || 0)) }))
+        .filter((o) => o.disponible > 0.005)
+        .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.id - b.id);
+    },
+    reimpLados() {
+      const f = this.formReimp;
+      if (!f) return [];
+      const ve = (o) => !f.mes || String(o.fecha).startsWith(f.mes) || f.imp[o.id]?.sel;
+      const sentidos = f.comp ? ["debemos", "nos_deben"] : [f.c.sentido === "pagamos" ? "debemos" : "nos_deben"];
+      return sentidos.map((s) => {
+        const del = this.reimpCandidatas.filter((o) => o.sentido === s);
+        return {
+          sentido: s, titulo: s === "debemos" ? "Lo que le debemos" : "Lo que nos debe",
+          lista: del.filter(ve),
+          total: r2(del.filter((o) => f.imp[o.id]?.sel).reduce((t, o) => t + (Number(f.imp[o.id].importe) || 0), 0)),
+        };
+      });
+    },
+    // Lo que tenía en deudas que ya no están (se borraron): hay que ponerlo en otra.
+    reimpPerdidas() {
+      const f = this.formReimp;
+      if (!f) return [];
+      const vivas = new Set((this.detalle?.obligaciones || []).map((o) => o.id));
+      return f.mitades.flatMap((m) => m.imputaciones || []).filter((i) => !vivas.has(i.obligacion_id));
+    },
+    // Por qué todavía no se puede guardar; vacío si se puede.
+    reimpAviso() {
+      const f = this.formReimp;
+      if (!f) return "";
+      const elegidas = this.reimpCandidatas.filter((o) => f.imp[o.id]?.sel && Number(f.imp[o.id].importe) > 0);
+      if (!elegidas.length) return "Elegí a qué deudas va.";
+      const pasada = elegidas.find((o) => Number(f.imp[o.id].importe) > o.disponible + 0.005);
+      if (pasada) return `"${pasada.concepto}" puede tomar hasta ${this.fmt(pasada.disponible)}.`;
+      const [a, b] = this.reimpLados.map((l) => l.total);
+      if (f.comp) {
+        if (!(a > 0) || !(b > 0)) return "Hace falta algo de cada lado.";
+        if (Math.abs(a - b) > 0.005) return `Falta igualar: lo que le debemos suma ${this.fmt(a)} y lo que nos debe ${this.fmt(b)}.`;
+        return "";
+      }
+      const dif = r2(Number(f.c.importe) - a);
+      if (Math.abs(dif) > 0.005) return dif > 0 ? `Falta elegir ${this.fmt(dif)}.` : `Sobran ${this.fmt(-dif)}: tiene que dar ${this.fmt(f.c.importe)}.`;
+      return "";
     },
     // Lo compensado en toda la cuenta (una mitad): ya está dentro de lo devuelto y lo cobrado.
     compensadoTotal() {
@@ -1538,6 +1668,59 @@ export default {
       } catch (err) { this.error(err, "No se pudo compensar"); }
       finally { this.guardando = false; }
     },
+    // ── Cambiar a qué deudas va (18/12/2026) ──
+    abrirReimputar(c) {
+      const mitades = c.compensa_con_id
+        ? (this.detalle?.cancelaciones || []).filter((x) => x.id === c.id || x.id === c.compensa_con_id)
+        : [c];
+      const actual = {};
+      for (const m of mitades) {
+        for (const i of m.imputaciones || []) actual[i.obligacion_id] = r2((actual[i.obligacion_id] || 0) + Number(i.importe || 0));
+      }
+      const imp = {};
+      for (const o of this.detalle?.obligaciones || []) imp[o.id] = { sel: !!actual[o.id], importe: actual[o.id] || "", actual: actual[o.id] || 0 };
+      this.formReimp = { c, mitades, comp: !!c.compensa_con_id, mes: "", imp };
+      this.modal = "reimputar";
+    },
+    // Hasta dónde llegar: en una devolución, su importe; en una compensación, lo que suma el otro lado.
+    reimpMetaDe(sentido) {
+      const f = this.formReimp;
+      if (!f) return 0;
+      if (!f.comp) return Number(f.c.importe);
+      return this.reimpLados.find((l) => l.sentido !== sentido)?.total || 0;
+    },
+    alElegirReimp(o) {
+      const i = this.formReimp.imp[o.id];
+      if (!i.sel) { i.importe = ""; return; }
+      const lado = this.reimpLados.find((l) => l.sentido === o.sentido);
+      const falta = r2(this.reimpMetaDe(o.sentido) - (lado?.total || 0));
+      i.importe = falta > 0.005 ? r2(Math.min(o.disponible, falta)) : o.disponible;
+    },
+    // Las deudas siguientes: desde la más vieja hasta llegar (lo decidió un socio, 18/12/2026).
+    repartirReimp(sentido) {
+      const f = this.formReimp;
+      let resto = r2(this.reimpMetaDe(sentido));
+      for (const o of this.reimpCandidatas.filter((x) => x.sentido === sentido)) {
+        const importe = r2(Math.min(resto, o.disponible));
+        f.imp[o.id].sel = importe > 0;
+        f.imp[o.id].importe = importe > 0 ? importe : "";
+        resto = r2(resto - Math.max(importe, 0));
+      }
+    },
+    async guardarReimputar() {
+      const f = this.formReimp;
+      const imputaciones = this.reimpCandidatas
+        .filter((o) => f.imp[o.id]?.sel && Number(f.imp[o.id].importe) > 0)
+        .map((o) => ({ obligacion_id: o.id, importe: r2(f.imp[o.id].importe) }));
+      this.guardando = true;
+      try {
+        await api.put(`/cuentas-relacionadas/cancelaciones/${f.c.id}/imputaciones`, { imputaciones });
+        this.toast.success("Listo: cambió a qué deudas va");
+        this.modal = null;
+        await this.refrescar();
+      } catch (err) { this.error(err, "No se pudo cambiar"); }
+      finally { this.guardando = false; }
+    },
     async borrarCancelacion(c) {
       const extra = c.cheque?.id ? " También se borra su cheque de la pantalla de Cheques." : "";
       if (c.compensa_con_id) {
@@ -1657,5 +1840,7 @@ details.cc td, details.cc th { font-size: .84rem; }
 .comp-item input[type="checkbox"] { width: auto; flex: none; }
 .comp-desc { flex: 1; min-width: 0; }
 .comp-importe { width: 140px; flex: none; }
+.acciones-canc { white-space: nowrap; }
+.acciones-canc .btn-sm + .btn-sm { margin-left: 4px; }
 @media (max-width: 560px) { .comp-item { flex-wrap: wrap; } .comp-importe { width: 100%; } }
 </style>

@@ -889,6 +889,121 @@ router.post("/:id/compensaciones", authMiddleware, adminUOperador, async (req, r
   }
 });
 
+// ── PUT /api/cuentas-relacionadas/cancelaciones/:cid/imputaciones ────────
+// Cambia a qué deudas (o créditos) va una devolución, un cobro o una
+// compensación, sin borrarla. Lo pidió un socio (18/12/2026): la contadora de MDF
+// concilió con Falube a qué deuda fue cada transferencia de julio, y la única
+// forma de cambiarlo era borrarlas y cargarlas de nuevo. En MDF julio estaba
+// cerrado, y siete de esas transferencias estaban conciliadas con el BSE:
+// borrarlas dejaba el renglón del banco enganchado a algo que ya no existía.
+//
+// Queda el mismo registro, con su fecha, su importe, su cheque y su enganche
+// con el banco. Una devolución o un cobro en plata tiene que seguir sumando lo
+// mismo: el flujo de caja la toma por su fecha y su importe, y así no cambia.
+// Una compensación no es plata: puede cambiar su total, con los dos lados
+// iguales. Por eso se deja aunque el mes esté cerrado: no cambia ningún número
+// del mes. Salvo que toque intereses de un préstamo, que sí son resultado.
+// body: { imputaciones: [{ obligacion_id, importe }] } — en una compensación,
+// las de los dos lados juntas.
+router.put("/cancelaciones/:cid/imputaciones", authMiddleware, soloAdmin, async (req, res) => {
+  try {
+    const c = await CancelacionRelacionada.findByPk(req.params.cid);
+    if (!c) return res.status(404).json({ message: "No encontrado" });
+    const pedidas = (Array.isArray(req.body?.imputaciones) ? req.body.imputaciones : [])
+      .filter((i) => i && i.obligacion_id && Number(i.importe) > 0);
+    if (!validar(res, [
+      [(c.forma || "dinero") === "dinero", "Lo devuelto en materiales se corrige borrándolo y volviéndolo a cargar"],
+      [pedidas.length > 0, "Elegí a qué deudas va y por cuánto"],
+      [new Set(pedidas.map((i) => Number(i.obligacion_id))).size === pedidas.length, "Una deuda está dos veces"],
+    ])) return;
+
+    const resultado = await sequelize.transaction(async (t) => {
+      const mitades = [c];
+      if (c.compensa_con_id) {
+        const otra = await CancelacionRelacionada.findByPk(c.compensa_con_id, { transaction: t });
+        if (otra) mitades.push(otra);
+      }
+      const idsMitades = mitades.map((m) => m.id);
+      const viejas = await CancelacionImputacion.findAll({ where: { cancelacion_id: { [Op.in]: idsMitades } }, transaction: t });
+      const ids = [...new Set([...pedidas.map((i) => Number(i.obligacion_id)), ...viejas.map((v) => v.obligacion_id)])];
+      // paranoid: false para ver también la deuda borrada que tenía imputada (se le saca).
+      const porId = new Map((await ObligacionRelacionada.findAll({
+        where: { id: { [Op.in]: ids } }, paranoid: false, transaction: t,
+      })).map((o) => [o.id, o]));
+
+      // El interés de un préstamo es gasto o ingreso financiero del mes en que
+      // se paga: moverlo de deuda cambia el resultado de ese mes.
+      const tocaIntereses = [...viejas.map((v) => porId.get(v.obligacion_id)), ...pedidas.map((i) => porId.get(Number(i.obligacion_id)))]
+        .some((o) => o?.interes_de_id);
+      if (tocaIntereses) await verificarPeriodo(c.fecha, t, "toca intereses de un préstamo, que son resultado de ese mes");
+
+      // Lo que imputaba esta misma devolución no cuenta como ya cancelado.
+      await CancelacionImputacion.destroy({ where: { cancelacion_id: { [Op.in]: idsMitades } }, transaction: t });
+      const imps = await imputacionesPor(pedidas.map((i) => Number(i.obligacion_id)), t);
+
+      const lados = { pagamos: [], cobramos: [] };
+      for (const i of pedidas) {
+        const o = porId.get(Number(i.obligacion_id));
+        if (!o || o.deletedAt || o.cuenta_id !== c.cuenta_id) throw new ImputacionInvalida("Una de las deudas no es de esta cuenta");
+        const nombre = `"${o.concepto}"`;
+        if ((o.tipo || "dinero") !== "dinero") {
+          throw new ImputacionInvalida(`${nombre} es en materiales: eso se corrige borrando la devolución y volviéndola a cargar`);
+        }
+        const sentido = o.sentido === "debemos" ? "pagamos" : "cobramos";
+        if (c.compensa_con_id) {
+          if ((o.moneda || "ARS") !== "ARS") throw new ImputacionInvalida(`${nombre}: se compensa solo lo que es en pesos`);
+          if (o.interes_de_id) throw new ImputacionInvalida(`${nombre} es un interés: se paga o se cobra con plata, porque es gasto o ingreso financiero`);
+          if (dia(o.fecha) > dia(c.fecha)) {
+            throw new ImputacionInvalida(`${nombre} es del ${dia(o.fecha).split("-").reverse().join("/")}: la compensación es de antes`);
+          }
+        } else if (sentido !== c.sentido) {
+          throw new ImputacionInvalida(
+            c.sentido === "pagamos"
+              ? `${nombre} es un crédito (nos deben): se cancela cobrando, no pagando`
+              : `${nombre} es una deuda (le debemos): se cancela pagando, no cobrando`
+          );
+        }
+        const estado = saldoDeObligacion(o, imps.get(o.id) || []);
+        const r = calcularImputacion(o, estado, { forma: "dinero", moneda: c.moneda, tipo_cambio: c.tipo_cambio }, { importe: i.importe });
+        lados[sentido].push({ obligacion_id: o.id, ...r });
+      }
+
+      const fmt = (n) => Number(n).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const total = (l) => r2(l.reduce((s, x) => s + x.importe_pagado, 0));
+      if (c.compensa_con_id) {
+        if (!lados.pagamos.length || !lados.cobramos.length) {
+          throw new ImputacionInvalida("Para compensar hace falta algo que le debemos y algo que nos debe");
+        }
+        const deudas = total(lados.pagamos);
+        const creditos = total(lados.cobramos);
+        if (Math.abs(deudas - creditos) > 0.005) {
+          throw new ImputacionInvalida(`Lo que le debemos ($ ${fmt(deudas)}) y lo que nos debe ($ ${fmt(creditos)}) tienen que sumar lo mismo`);
+        }
+        for (const m of mitades) {
+          if (Math.abs(Number(m.importe) - deudas) > 0.005) await m.update({ importe: deudas }, { transaction: t });
+          for (const x of lados[m.sentido]) await CancelacionImputacion.create({ cancelacion_id: m.id, ...x }, { transaction: t });
+        }
+        return { importe: deudas };
+      }
+      const nuevo = total(lados[c.sentido]);
+      if (Math.abs(nuevo - Number(c.importe)) > 0.005) {
+        throw new ImputacionInvalida(
+          `Lo elegido suma $ ${fmt(nuevo)} y ${c.sentido === "pagamos" ? "se devolvió" : "se cobró"} $ ${fmt(c.importe)}: ` +
+          "tiene que dar lo mismo, porque la plata que se movió no cambia."
+        );
+      }
+      for (const x of lados[c.sentido]) await CancelacionImputacion.create({ cancelacion_id: c.id, ...x }, { transaction: t });
+      return { importe: Number(c.importe) };
+    });
+    res.json({ message: "Listo", ...resultado });
+  } catch (err) {
+    if (responderSiPeriodoCerrado(res, err)) return;
+    if (err instanceof ImputacionInvalida) return res.status(400).json({ message: err.message });
+    console.error(err);
+    res.status(500).json({ message: "Error al cambiar a qué deudas va" });
+  }
+});
+
 // ── DELETE /api/cuentas-relacionadas/cancelaciones/:cid ──────────────────
 // Se lleva el cheque que había emitido, si lo hubo. Una compensación se borra
 // entera: sus dos mitades.
