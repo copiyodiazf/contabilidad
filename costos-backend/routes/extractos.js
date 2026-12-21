@@ -39,7 +39,7 @@ import uploadExtracto from "../middlewares/uploadExtracto.js";
 import { parsearExtracto, renglonesQueNoCierran, bancoDeNombre, soloUnMes, nombreDeMes } from "../utils/extractoBancario.js";
 import { revisarConIA, iaConfigurada } from "../utils/conciliacionIA.js";
 import { empresa } from "../config/empresa.js";
-import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara, esDebitoDeCheque, numerosDeCheque } from "../utils/conciliacion.js";
+import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara, esDebitoDeCheque, numerosDeCheque, detectarGastoBancario } from "../utils/conciliacion.js";
 import { subirComprobante, borrarComprobante, cloudinaryConfigurado } from "../utils/cloudinary.js";
 import { validar } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
@@ -432,6 +432,52 @@ async function avisarChequesSinCargar(filas) {
   }
 }
 
+// Lo que el lote del banco propone cargar y ya está cargado en otro rubro: las
+// comisiones por compra de títulos del Galicia de agosto de MDF estaban en
+// «Comisión por compra de títulos valores» (#196 y #197), el lote no las veía
+// (mira solo su rubro y su concepto) y proponía cargarlas otra vez. Así nació
+// el #91, de $ 436.710,60, que hubo que borrar (un socio, 21/12/2026). Si cada
+// renglón (o los del mismo día juntos) tiene un gasto de oficina por el mismo
+// importe a una semana, se dice cuál y ese concepto no se carga solo: se
+// engancha a mano con «Buscar».
+async function avisarYaCargados(aRegistrar, filas, enganchado) {
+  if (!aRegistrar?.length) return;
+  const porId = new Map(filas.map((m) => [m.id, m]));
+  for (const g of aRegistrar) {
+    const movs = g.movimiento_ids.map((id) => porId.get(id)).filter(Boolean);
+    if (!movs.length) continue;
+    const d0 = dia(movs[0].fecha), d1 = dia(movs[movs.length - 1].fecha);
+    const correr = (f, n) => new Date(new Date(`${f}T00:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+    const gastos = await GastoAdministrativo.findAll({
+      where: { fecha: { [Op.between]: [correr(d0, -7), correr(d1, 7)] } },
+      include: [{ model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre"] }],
+    });
+    const libre = (x) => r2(Number(x.monto) - (enganchado.get(`gasto_admin:${x.id}`) || 0));
+    const usados = new Set();
+    const encontrados = [];
+    const buscar = (importe, fecha) => gastos.find((x) => !usados.has(x.id) && Math.abs(libre(x) - importe) < 0.01
+      && Math.abs(diasEntre(x.fecha, fecha) ?? 99) <= 7);
+    // Primero cada renglón; después los del mismo día juntos (dos de $ 15 cargados como uno de $ 30).
+    const sueltos = [];
+    for (const m of movs) {
+      const x = buscar(Math.abs(Number(m.importe)), m.fecha);
+      if (x) { usados.add(x.id); encontrados.push({ movimiento_ids: [m.id], gasto: x }); } else sueltos.push(m);
+    }
+    const porDia = new Map();
+    for (const m of sueltos) porDia.set(dia(m.fecha), [...(porDia.get(dia(m.fecha)) || []), m]);
+    for (const [f, ms] of porDia) {
+      if (ms.length < 2) continue;
+      const x = buscar(r2(ms.reduce((s, m) => s + Math.abs(Number(m.importe)), 0)), f);
+      if (x) { usados.add(x.id); encontrados.push({ movimiento_ids: ms.map((m) => m.id), gasto: x }); }
+    }
+    if (!encontrados.length) continue;
+    g.ya_cargados = encontrados.map(({ movimiento_ids, gasto }) => ({
+      movimiento_ids, gasto_admin_id: gasto.id,
+      etiqueta: `N° ${gasto.id} «${gasto.descripcion || ""}» del ${fechaAr(gasto.fecha)}, $ ${fmt(gasto.monto)}${gasto.rubroFlujo ? ` (${gasto.rubroFlujo.nombre})` : ""}`,
+    }));
+  }
+}
+
 // Arma la respuesta de un extracto con sus movimientos y las propuestas frescas.
 // Las propuestas se recalculan en cada lectura: si mientras tanto se cargó el
 // cheque que faltaba, aparece solo sin tener que volver a subir el archivo.
@@ -459,6 +505,8 @@ async function armarDetalle(extractoId) {
       return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, seccion: d?.seccion || null, obra: d?.obra || null,
         borrado: !d };
     }),
+    // Un impuesto o una comisión del banco (va en el lote por concepto).
+    del_banco: Number(m.importe) < 0 && !!detectarGastoBancario(m.descripcion || ""),
     propuesta: propuestas[i]?.sugerencia || null,
     alternativas: propuestas[i]?.alternativas || [],
     gasto_bancario: propuestas[i]?.gasto_bancario || null,
@@ -490,6 +538,7 @@ async function armarDetalle(extractoId) {
   }
   const bancarios = await loteBancario(filas, { banco: extracto.banco, enganchado, reservados,
     periodo: { desde: extracto.periodo_desde ? String(extracto.periodo_desde).slice(0, 10) : null, hasta: extracto.periodo_hasta ? String(extracto.periodo_hasta).slice(0, 10) : null } });
+  await avisarYaCargados(bancarios.a_registrar, filas, enganchado);
   // Los renglones que van en el lote del banco no cuentan como "con propuesta alta":
   // se aceptan con su botón.
   return {

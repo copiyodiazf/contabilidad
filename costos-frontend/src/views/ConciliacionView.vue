@@ -298,24 +298,47 @@
               <i class="fas fa-file-circle-plus"></i> Cargar {{ aCargar.length === 1 ? 'este concepto' : `estos ${aCargar.length} conceptos` }} ($ {{ formatMonto(aCargar.reduce((s, x) => s + x.importe, 0)) }})
             </button>
           </div>
-          <div v-if="!aCargar.length" class="vacio-sec">Nada para cargar.</div>
+          <div v-if="!loteBanco.a_corregir.length && !loteBanco.a_registrar.length" class="vacio-sec">Nada para cargar.</div>
           <div v-else class="table-wrapper">
             <table class="tabla-mov">
               <thead><tr><th>Concepto</th><th class="der">Renglones</th><th class="der">Banco</th><th class="der">Sistema</th><th>Qué se hace</th></tr></thead>
               <tbody>
-                <tr v-for="x in loteBanco.a_corregir" :key="'c' + x.clave">
-                  <td>{{ x.etiqueta }}<div class="sub">{{ formatFecha(x.desde) }} al {{ formatFecha(x.hasta) }}</div></td>
+                <template v-for="x in loteBanco.a_corregir" :key="'c' + x.clave">
+                <tr>
+                  <td>{{ x.etiqueta }}<div class="sub">{{ formatFecha(x.desde) }} al {{ formatFecha(x.hasta) }}</div>
+                    <button class="link" @click="alternarRenglones(x)">{{ abierto(x) ? 'ocultar' : 'ver' }} los renglones</button></td>
                   <td class="der">{{ x.cantidad }}</td><td class="der">$ {{ formatMonto(x.importe) }}</td><td class="der">$ {{ formatMonto(x.importe_sistema) }}</td>
                   <td><span class="badge badge-corregir">Se corrige</span> "{{ x.gasto }}" de $ {{ formatMonto(x.importe_sistema) }} a $ {{ formatMonto(x.importe) }}
                     <span class="sub">({{ x.diferencia > 0 ? 'faltaban' : 'sobraban' }} $ {{ formatMonto(Math.abs(x.diferencia)) }})</span>
                     <div v-if="x.nota" class="sub">{{ x.nota }}</div></td>
                 </tr>
-                <tr v-for="x in loteBanco.a_registrar" :key="'r' + x.clave">
-                  <td>{{ x.etiqueta }}<div class="sub">{{ formatFecha(x.desde) }} al {{ formatFecha(x.hasta) }}</div></td>
+                <tr v-if="abierto(x)" class="renglones-fila"><td colspan="5">
+                  <div v-for="m in renglonesDe(x)" :key="m.id" class="renglon-lote">
+                    <span class="nw">{{ formatFecha(m.fecha) }}</span><span class="desc">{{ m.descripcion }}</span>
+                    <span class="sale">$ {{ formatMonto(Math.abs(m.importe)) }}</span>
+                    <button v-if="authStore.canModify" class="btn-sm btn-ver" @click="abrirBuscador(m)"><i class="fas fa-magnifying-glass"></i> Buscar</button>
+                  </div></td></tr>
+                </template>
+                <template v-for="x in loteBanco.a_registrar" :key="'r' + x.clave">
+                <tr>
+                  <td>{{ x.etiqueta }}<div class="sub">{{ formatFecha(x.desde) }} al {{ formatFecha(x.hasta) }}</div>
+                    <button class="link" @click="alternarRenglones(x)">{{ abierto(x) ? 'ocultar' : 'ver' }} los renglones</button></td>
                   <td class="der">{{ x.cantidad }}</td><td class="der">$ {{ formatMonto(x.importe) }}</td><td class="der">—</td>
-                  <td><span class="badge badge-directo">Se carga</span> {{ x.rubro }}{{ x.concepto ? ` → ${x.concepto}` : '' }}, el {{ formatFecha(x.fecha) }}
+                  <td v-if="x.ya_cargados?.length">
+                    <span class="badge badge-falta">No se carga</span> Ya está cargado en el sistema, en otro rubro:
+                    <div v-for="(y, i) in x.ya_cargados" :key="i" class="sub">· {{ y.etiqueta }}</div>
+                    <div class="sub">Enganchá cada renglón con «Buscar» a ese gasto. Cargarlo de nuevo lo contaría dos veces.</div></td>
+                  <td v-else><span class="badge badge-directo">Se carga</span> {{ x.rubro }}{{ x.concepto ? ` → ${x.concepto}` : '' }}, el {{ formatFecha(x.fecha) }}
                     <div v-if="x.nota" class="sub">{{ x.nota }}</div></td>
                 </tr>
+                <tr v-if="abierto(x)" class="renglones-fila"><td colspan="5">
+                  <div v-for="m in renglonesDe(x)" :key="m.id" class="renglon-lote">
+                    <span class="nw">{{ formatFecha(m.fecha) }}</span><span class="desc">{{ m.descripcion }}</span>
+                    <span class="sale">$ {{ formatMonto(Math.abs(m.importe)) }}</span>
+                    <span v-if="yaCargadoDe(x, m)" class="sub">→ {{ yaCargadoDe(x, m) }}</span>
+                    <button v-if="authStore.canModify" class="btn-sm btn-ver" @click="abrirBuscador(m)"><i class="fas fa-magnifying-glass"></i> Buscar</button>
+                  </div></td></tr>
+                </template>
               </tbody>
             </table>
           </div>
@@ -372,8 +395,16 @@
                 <div v-for="gs in x.gastos || []" :key="gs.id" class="sub">· "{{ gs.descripcion }}" del {{ formatFecha(gs.fecha) }}: $ {{ formatMonto(gs.libre) }}</div>
                 <div class="razones"><span class="razon razon-aviso">{{ mayuscula(x.motivo) }}</span></div>
                 <div v-if="x.nota" class="sub">{{ x.nota }}</div>
+                <button class="link" @click="alternarRenglones(x)">{{ abierto(x) ? 'ocultar' : 'ver' }} los {{ x.cantidad }} renglones, para engancharlos de a uno</button>
+                <div v-if="abierto(x)">
+                  <div v-for="m in renglonesDe(x)" :key="m.id" class="renglon-lote">
+                    <span class="nw">{{ formatFecha(m.fecha) }}</span><span class="desc">{{ m.descripcion }}</span>
+                    <span class="sale">$ {{ formatMonto(Math.abs(m.importe)) }}</span>
+                    <button v-if="authStore.canModify" class="btn-sm btn-ver" @click="abrirBuscador(m)"><i class="fas fa-magnifying-glass"></i> Buscar</button>
+                  </div>
+                </div>
               </div>
-              <div class="op-der"><span class="sub">Se corrige el gasto desde Gastos de oficina y se vuelve a abrir el resumen.</span></div>
+              <div class="op-der"><span class="sub">Se corrige el gasto desde Gastos de oficina y se vuelve a abrir el resumen, o se engancha cada renglón con «Buscar».</span></div>
             </div>
           </div>
         </div>
@@ -608,6 +639,8 @@ export default {
       extractos: [],
       detalle: null,
       hoja: null,
+      // Los conceptos del lote del banco abiertos para ver sus renglones.
+      renglonesAbiertos: {},
       vista: "conciliar",
       busqueda: "",
       archivosElegidos: [],
@@ -689,7 +722,8 @@ export default {
     aConfirmar() {
       return (this.detalle?.movimientos || []).filter((m) => m.estado === "pendiente" && !m.gasto_bancario && this.seccionDe(m) === "verificado");
     },
-    aCargar() { return [...this.loteBanco.a_corregir, ...this.loteBanco.a_registrar]; },
+    // Lo que ya está cargado en otro rubro no se carga de nuevo: se engancha a mano.
+    aCargar() { return [...this.loteBanco.a_corregir, ...this.loteBanco.a_registrar.filter((x) => !x.ya_cargados?.length)]; },
     loteBanco() { return { a_registrar: [], ya_registrados: [], a_corregir: [], a_revisar: [], ...(this.detalle?.bancarios || {}) }; },
     hayLoteBanco() { const l = this.loteBanco; return !!(l.a_registrar.length || l.ya_registrados.length || l.a_corregir.length || l.a_revisar.length); },
     saldo() { return this.detalle?.saldo || null; },
@@ -897,6 +931,16 @@ export default {
         else this.toast.error(err.response?.data?.message || "No se pudo conciliar");
       } finally { this.guardando = false; }
     },
+    // Los renglones de un concepto del lote, para engancharlos de a uno con «Buscar».
+    // Antes, al soltarlos, desaparecían dentro del concepto y la contadora de MDF
+    // no los encontraba (21/12/2026).
+    renglonesDe(x) {
+      const ids = new Set(x.movimiento_ids || []);
+      return (this.detalle?.movimientos || []).filter((m) => ids.has(m.id) && m.estado === "pendiente");
+    },
+    abierto(x) { return this.renglonesAbiertos[x.clave] ?? !!x.ya_cargados?.length; },
+    alternarRenglones(x) { this.renglonesAbiertos = { ...this.renglonesAbiertos, [x.clave]: !this.abierto(x) }; },
+    yaCargadoDe(x, m) { return (x.ya_cargados || []).find((y) => y.movimiento_ids.includes(m.id))?.etiqueta || ""; },
     // Pasa el enganche de lo que se borró a lo que lo reemplaza (el mismo cheque
     // cargado de nuevo, el mismo gasto). No toca el cheque ni el pago.
     async reenganchar(m, d) {
@@ -1105,6 +1149,10 @@ export default {
 .borrado-mov .desc { flex: 1; min-width: 200px; }
 .borrado-det { margin-top: 4px; font-size: 0.86rem; }
 .borrado-acc { display: inline-flex; gap: 6px; margin-left: 8px; }
+.link { background: none; border: none; color: #2a78d6; font-size: 0.78rem; cursor: pointer; text-decoration: underline; padding: 2px 0; }
+.renglon-lote { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 0; font-size: 0.85rem; border-bottom: 1px dotted var(--color-surface-2); }
+.renglon-lote .desc { flex: 1; min-width: 180px; }
+.renglones-fila td { background: var(--color-surface-2); }
 .aviso-cheque { margin: 4px 0; padding: 4px 8px; border-radius: 6px; background: rgba(180,83,9,0.10); color: #92400e; font-size: 0.84rem; }
 .cab-der { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .nw { white-space: nowrap; }
