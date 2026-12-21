@@ -39,7 +39,7 @@ import uploadExtracto from "../middlewares/uploadExtracto.js";
 import { parsearExtracto, renglonesQueNoCierran, bancoDeNombre, soloUnMes, nombreDeMes } from "../utils/extractoBancario.js";
 import { revisarConIA, iaConfigurada } from "../utils/conciliacionIA.js";
 import { empresa } from "../config/empresa.js";
-import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara } from "../utils/conciliacion.js";
+import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara, esDebitoDeCheque, numerosDeCheque } from "../utils/conciliacion.js";
 import { subirComprobante, borrarComprobante, cloudinaryConfigurado } from "../utils/cloudinary.js";
 import { validar } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
@@ -331,6 +331,107 @@ async function hermanosDe(extracto) {
   });
 }
 
+// ── Lo conciliado con algo que después se borró ──────────────────────────
+// El renglón seguía «conciliado» y solo al desplegarlo decía «(ya no existe)».
+// En MDF pasó con el cheque de $ 20.000.000 del 31/07: se borró su gasto, se
+// cargó de nuevo con el mismo cheque, y el banco quedó enganchado al borrado. La
+// contadora creía que el de agosto (otro cheque) era ese (pedido de un socio,
+// 21/12/2026). Ahora se avisa arriba, con qué se borró y cuándo, y si hay un
+// reemplazo claro se ofrece pasarle el enganche.
+const MODELO_DE_DESTINO = {
+  cheque: Cheque, gasto: Gasto, gasto_admin: GastoAdministrativo, socio: MovimientoSocio, inversion: InversionFinanciera,
+  rescate: RescateInversion, cobro: CobroSinImputar, certificado: Certificado, anticipo: AnticipoObra, fondos: MovimientoFondos,
+  obligacion: ObligacionRelacionada, cancelacion: CancelacionRelacionada,
+};
+const dia = (f) => (f ? String(f instanceof Date ? f.toISOString() : f).slice(0, 10) : null);
+const fechaAr = (f) => (f ? dia(f).split("-").reverse().join("/") : "");
+const sinCeros = (n) => String(n || "").trim().replace(/^0+/, "");
+
+// El que reemplaza a un destino borrado, si hay uno solo y es claro:
+//   - un cheque: el mismo número y el mismo importe, ya debitado cerca de la
+//     fecha del banco y sin otro renglón enganchado;
+//   - un gasto: el mismo importe, del mismo tipo, a una semana de distancia y con
+//     lugar para lo enganchado.
+// Pasarle el enganche no toca el cheque ni el pago: por eso tiene que estar ya
+// debitado (si no, se suelta y se concilia como siempre).
+async function reemplazoDe(tipo, viejo, importeEnganchado, fechaBanco, enganchado, { transaction } = {}) {
+  if (!viejo) return null;
+  const libre = (x, vale) => r2(vale - (enganchado.get(`${tipo}:${x.id}`) || 0));
+  let candidatos = [];
+  if (tipo === "cheque") {
+    const imp = Number(viejo.importe);
+    candidatos = (await Cheque.findAll({ where: { importe: { [Op.between]: [imp - 0.01, imp + 0.01] }, estado: "pagado", id: { [Op.ne]: viejo.id } }, transaction }))
+      .filter((c) => sinCeros(c.numero) === sinCeros(viejo.numero) && c.fecha_pago && Math.abs(diasEntre(c.fecha_pago, fechaBanco) ?? 99) <= 5
+        && libre(c, Number(c.importe)) >= importeEnganchado - MISMO_IMPORTE);
+  } else if (tipo === "gasto" || tipo === "gasto_admin") {
+    const campo = tipo === "gasto" ? "monto_total" : "monto";
+    const imp = Number(viejo[campo]);
+    const f = new Date(`${dia(viejo.fecha)}T00:00:00Z`);
+    const correr = (d) => new Date(f.getTime() + d * 86400000).toISOString().slice(0, 10);
+    candidatos = (await MODELO_DE_DESTINO[tipo].findAll({ where: { [campo]: { [Op.between]: [imp - 0.01, imp + 0.01] }, fecha: { [Op.between]: [correr(-7), correr(7)] }, id: { [Op.ne]: viejo.id } }, transaction }))
+      .filter((g) => describirDestino(tipo, g.toJSON()).vale && libre(g, Number(g[campo])) >= importeEnganchado - MISMO_IMPORTE);
+  }
+  if (candidatos.length !== 1) return null;
+  const c = candidatos[0];
+  const desc = describirDestino(tipo, c.toJSON());
+  return { tipo, destino_id: c.id, etiqueta: desc.etiqueta, detalle: desc.detalle || null };
+}
+
+async function marcarBorrados(filas, enganchado) {
+  const faltan = filas.filter((m) => m.estado === "conciliado").flatMap((m) => m.destinos.filter((d) => d.borrado).map((d) => ({ m, d })));
+  for (const m of filas) m.con_destino_borrado = false;
+  if (!faltan.length) return;
+  const porTipo = new Map();
+  for (const x of faltan) { if (!porTipo.has(x.d.tipo)) porTipo.set(x.d.tipo, []); porTipo.get(x.d.tipo).push(x); }
+  for (const [tipo, lista] of porTipo) {
+    const Modelo = MODELO_DE_DESTINO[tipo];
+    const viejos = Modelo ? await Modelo.findAll({ where: { id: [...new Set(lista.map((x) => x.d.destino_id))] }, paranoid: false }) : [];
+    for (const { m, d } of lista) {
+      const v = viejos.find((x) => x.id === d.destino_id);
+      if (v) d.etiqueta = describirDestino(tipo, v.toJSON()).etiqueta;
+      d.borrado_el = v?.deletedAt ? dia(v.deletedAt) : null;
+      d.reemplazo = await reemplazoDe(tipo, v, d.importe, m.fecha, enganchado);
+      m.con_destino_borrado = true;
+    }
+  }
+}
+
+// Un cheque que el banco debitó y que no está en Cheques: se dice en el
+// renglón, y si hay otro del mismo importe ya debitado, cuál es. Así se vio que
+// el de $ 20.000.000 del 14/08 de MDF (N° 32440110) no era el del 31/07 (N° 32440107).
+async function avisarChequesSinCargar(filas) {
+  // También si el motor propone otro cheque del mismo importe: ahí es cuando más sirve.
+  const deCheque = filas.filter((m) => m.estado === "pendiente" && !m.gasto_bancario && esDebitoDeCheque(m));
+  if (!deCheque.length) return;
+  const numeros = [...new Set(deCheque.flatMap((m) => numerosDeCheque(m)))];
+  const cheques = numeros.length ? await sequelize.query(
+    "SELECT id, numero, deletedAt FROM cheques WHERE TRIM(LEADING '0' FROM numero) IN (:numeros)",
+    { type: QueryTypes.SELECT, replacements: { numeros } }
+  ) : [];
+  for (const m of deCheque) {
+    const nums = numerosDeCheque(m);
+    if (!nums.length) continue;
+    const mios = cheques.filter((c) => nums.includes(sinCeros(c.numero)));
+    if (mios.some((c) => !c.deletedAt)) continue;
+    const borrado = mios.find((c) => c.deletedAt);
+    const numero = borrado ? sinCeros(borrado.numero) : nums[0];
+    let texto = borrado
+      ? `El cheque N° ${numero} estaba cargado y se borró el ${fechaAr(borrado.deletedAt)}`
+      : `El cheque N° ${numero} no está cargado en el sistema`;
+    const imp = Math.abs(Number(m.importe));
+    const [otro] = await sequelize.query(
+      `SELECT numero, fecha_pago FROM cheques WHERE deletedAt IS NULL AND estado = 'pagado' AND ABS(importe - :imp) < 0.01
+         AND fecha_pago BETWEEN DATE_SUB(:f, INTERVAL 120 DAY) AND DATE_ADD(:f, INTERVAL 120 DAY)
+       ORDER BY ABS(DATEDIFF(fecha_pago, :f)) LIMIT 1`,
+      { type: QueryTypes.SELECT, replacements: { imp, f: dia(m.fecha) } }
+    );
+    if (otro && sinCeros(otro.numero) !== numero) {
+      texto += `. El de $ ${fmt(imp)} que se debitó el ${fechaAr(otro.fecha_pago)} es otro cheque: el N° ${otro.numero}`;
+    }
+    m.aviso_cheque = `${texto}.`;
+  }
+}
+
 // Arma la respuesta de un extracto con sus movimientos y las propuestas frescas.
 // Las propuestas se recalculan en cada lectura: si mientras tanto se cargó el
 // cheque que faltaba, aparece solo sin tener que volver a subir el archivo.
@@ -355,7 +456,8 @@ async function armarDetalle(extractoId) {
     ...m,
     destinos: (m.enganches || []).map((e) => {
       const d = destinos.get(`${e.tipo}:${e.destino_id}`);
-      return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, seccion: d?.seccion || null, obra: d?.obra || null };
+      return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, seccion: d?.seccion || null, obra: d?.obra || null,
+        borrado: !d };
     }),
     propuesta: propuestas[i]?.sugerencia || null,
     alternativas: propuestas[i]?.alternativas || [],
@@ -367,6 +469,10 @@ async function armarDetalle(extractoId) {
     // Una nota que alguien tiene que mirar (plata al mismo CUIT de una empresa que usa el CUIL del dueño).
     nota_revisar: !!propuestas[i]?.nota_revisar,
   }));
+
+  // Lo conciliado con algo que después se borró, y el cheque debitado que no está cargado.
+  await marcarBorrados(filas, enganchado);
+  await avisarChequesSinCargar(filas);
 
   const cuenta = (f) => filas.filter(f).length;
   const suma = (f) => r2(filas.filter(f).reduce((s, m) => s + Math.abs(Number(m.importe)), 0));
@@ -395,6 +501,8 @@ async function armarDetalle(extractoId) {
     resumen: {
       total: filas.length,
       conciliados: cuenta((m) => m.estado === "conciliado"),
+      // Conciliados con algo que ya no existe: la pantalla los muestra arriba, para revisar.
+      con_destino_borrado: cuenta((m) => m.estado === "conciliado" && m.con_destino_borrado),
       pendientes: cuenta((m) => m.estado === "pendiente"),
       ignorados: cuenta((m) => m.estado === "ignorado"),
       con_propuesta_alta: cuenta((m) => m.estado === "pendiente" && m.propuesta?.confianza === "alta"),
@@ -1024,6 +1132,43 @@ router.post("/:id/conciliar", authMiddleware, hasRole(["admin", "operator"]), as
     if (responderSiPeriodoCerrado(res, err)) return;
     console.error(err);
     res.status(500).json({ message: "Error al conciliar" });
+  }
+});
+
+// ── POST /api/extractos/:id/reenganchar ──────────────────────────────────
+// Un renglón conciliado con algo que después se borró pasa al que lo reemplaza:
+// el mismo cheque cargado de nuevo, o el mismo gasto. Solo cambia a qué apunta
+// el enganche: no toca el cheque ni el pago, así que no cambia ningún número del
+// mes y se puede aunque el mes esté cerrado (el julio de MDF lo estaba).
+// body: { movimiento_id, tipo, destino_id (el borrado), nuevo_id }
+router.post("/:id/reenganchar", authMiddleware, hasRole(["admin", "operator"]), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const mov = await MovimientoBancario.findOne({
+      where: { id: Number(b.movimiento_id) || 0, extracto_id: req.params.id },
+      include: [{ model: MovimientoBancarioEnganche, as: "enganches", required: false }],
+    });
+    if (!mov) return res.status(404).json({ message: "Ese movimiento no es de este resumen" });
+    const e = (mov.enganches || []).find((x) => x.tipo === b.tipo && x.destino_id === Number(b.destino_id));
+    if (mov.estado !== "conciliado" || !e) return res.status(400).json({ message: "Ese movimiento no está enganchado a eso" });
+    if ((await leerDestinos([{ tipo: e.tipo, destino_id: e.destino_id }])).size) {
+      return res.status(400).json({ message: "Lo que tiene enganchado sigue existiendo: no hace falta pasarlo a otro" });
+    }
+    const Modelo = MODELO_DE_DESTINO[e.tipo];
+    const viejo = Modelo ? await Modelo.findByPk(e.destino_id, { paranoid: false }) : null;
+    const reemplazo = await reemplazoDe(e.tipo, viejo, Number(e.importe), mov.fecha, await enganchadoPorDestino());
+    if (!reemplazo || reemplazo.destino_id !== Number(b.nuevo_id)) {
+      return res.status(409).json({ message: "No hay un reemplazo claro para lo que se borró: soltá el movimiento y enganchalo a mano" });
+    }
+    await sequelize.transaction(async (t) => {
+      await e.update({ destino_id: reemplazo.destino_id }, { transaction: t });
+      const campo = { cheque: "cheque_id", gasto: "gasto_id", gasto_admin: "gasto_admin_id" }[e.tipo];
+      if (campo && mov[campo] === Number(b.destino_id)) await mov.update({ [campo]: reemplazo.destino_id }, { transaction: t });
+    });
+    res.json(await armarDetalle(req.params.id));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Error al pasar el enganche" });
   }
 });
 

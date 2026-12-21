@@ -352,6 +352,21 @@ function usado(def, c, usados) {
   return usados?.claves?.has(clave(def.tipo, c.id));
 }
 
+// El banco debitó un cheque: lo dice la descripción, y no es una transferencia
+// ni un DEBIN (que a veces nombran un cheque).
+export function esDebitoDeCheque(movimiento) {
+  const texto = normalizar(`${movimiento.descripcion || ""} ${movimiento.referencia || ""}`);
+  return Number(movimiento.importe) < 0 && /CHEQUE|\bCHQ\b|ECHEQ|CAMARA|CLEARING/.test(texto) && !/TRANSF|DEBIN/.test(texto);
+}
+
+// Los números que pueden ser el del cheque, sin ceros adelante. Primero la
+// referencia, que es donde lo ponen el Galicia y el BSE; la descripción del
+// Galicia empieza con el código de la operación ("907317 - CHEQUE PAGADOR").
+export function numerosDeCheque(movimiento) {
+  const todos = [...numerosEn(movimiento.referencia || ""), ...numerosEn(movimiento.descripcion || "")];
+  return [...new Set(todos.map((n) => n.replace(/^0+/, "")).filter((n) => n.length >= 4))];
+}
+
 // ── Propuesta para un movimiento ─────────────────────────────────────────
 // Devuelve la mejor propuesta y las alternativas, siempre con el motivo
 // escrito en castellano para que se pueda auditar a ojo.
@@ -380,7 +395,7 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
   // El débito de un cheque solo puede ser un cheque, y una transferencia o un
   // DEBIN nunca lo es: en septiembre el cheque de $5 M de Isame (sin cargar)
   // se proponía contra un reintegro a un tercero del mismo importe.
-  const esPagoDeCheque = esDebito && /CHEQUE|\bCHQ\b|ECHEQ|CAMARA|CLEARING/.test(texto) && !/TRANSF|DEBIN/.test(texto);
+  const esPagoDeCheque = esDebitoDeCheque(movimiento);
   const esOtroPago = /TRANSF|DEBIN|\bVEP\b|DEBITO DIRECTO|PAGO DE IMPUESTO|PAGO DE DEBITO/.test(texto);
 
   const propuestas = [];

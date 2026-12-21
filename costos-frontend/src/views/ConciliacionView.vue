@@ -174,6 +174,29 @@
           Es el mismo mes subido dos veces. Conciliá uno solo y borrá el otro desde la lista de resúmenes.
         </div>
 
+        <!-- Conciliados con algo que después se borró (pedido de un socio, 21/12/2026): el
+             renglón seguía «conciliado» y solo al desplegarlo decía «(ya no existe)». -->
+        <div v-if="conBorrado.length" class="card aviso-fuerte">
+          <div><i class="fas fa-triangle-exclamation"></i>
+            <strong>{{ conBorrado.length === 1 ? 'Un movimiento está conciliado' : `${conBorrado.length} movimientos están conciliados` }} con algo que se borró.</strong>
+            Para el banco cuentan como conciliados, pero en el sistema ya no hay nada que los respalde: hay que engancharlos de nuevo.</div>
+          <div v-for="m in conBorrado" :key="m.id" class="borrado-fila">
+            <div class="borrado-mov">
+              <span class="nw">{{ formatFecha(m.fecha) }}</span>
+              <span class="desc">{{ m.descripcion || '—' }}</span>
+              <strong :class="Number(m.importe) < 0 ? 'sale' : 'entra'">{{ signo(m) }}$ {{ formatMonto(Math.abs(m.importe)) }}</strong>
+            </div>
+            <div v-for="(d, i) in m.destinos.filter((x) => x.borrado)" :key="i" class="borrado-det">
+              Estaba enganchado a <strong>{{ d.etiqueta }}</strong>, que se borró{{ d.borrado_el ? ` el ${formatFecha(d.borrado_el)}` : '' }}.
+              <template v-if="d.reemplazo"> Lo reemplaza <strong>{{ d.reemplazo.etiqueta }}</strong><span v-if="d.reemplazo.detalle"> ({{ d.reemplazo.detalle }})</span>.</template>
+              <span v-if="authStore.canModify" class="borrado-acc">
+                <button v-if="d.reemplazo" class="btn-sm btn-ok" :disabled="guardando" @click="reenganchar(m, d)"><i class="fas fa-link"></i> Enganchar a ese</button>
+                <button class="btn-sm btn-plano-sm" :disabled="guardando" @click="soltar(m)"><i class="fas fa-rotate-left"></i> Soltar</button>
+              </span>
+            </div>
+          </div>
+        </div>
+
         <div class="card" style="margin-bottom:14px;">
           <div class="mov-cab">
             <div class="card-title" style="margin:0;">El {{ nombreBanco }} contra lo cargado en el sistema</div>
@@ -309,6 +332,7 @@
               <span class="desc">{{ m.descripcion || '—' }}</span>
               <strong :class="Number(m.importe) < 0 ? 'sale' : 'entra'">{{ signo(m) }}$ {{ formatMonto(Math.abs(m.importe)) }}</strong>
             </div>
+            <div v-if="m.aviso_cheque" class="aviso-cheque"><i class="fas fa-triangle-exclamation"></i> {{ m.aviso_cheque }}</div>
             <div v-if="m.nota" class="opcion"><div class="op-izq"><div class="razones"><span class="razon razon-aviso">{{ m.nota }}</span></div>
               <div v-for="(p, j) in m.pistas || []" :key="j" class="pista"><i class="fas fa-lightbulb"></i> {{ p.texto }}</div>
               <div v-if="m.analisis_ia" :class="['ia', 'ia-' + m.analisis_ia.confianza]">
@@ -374,6 +398,7 @@
                   <td class="nw">{{ formatFecha(m.fecha) }}</td>
                   <td><div class="desc">{{ m.descripcion || '—' }}</div>
                     <div v-if="m.referencia" class="sub">Ref. {{ m.referencia }}</div>
+                    <div v-if="m.aviso_cheque" class="aviso-cheque"><i class="fas fa-triangle-exclamation"></i> {{ m.aviso_cheque }}</div>
                     <div v-if="m.contraparte?.cuit" class="sub"><i class="fas fa-user"></i> CUIT {{ m.contraparte.cuit }}</div>
                     <div v-for="(p, j) in m.pistas || []" :key="j" class="pista"><i class="fas fa-lightbulb"></i> {{ p.texto }}</div>
                     <div v-if="m.analisis_ia" :class="['ia', 'ia-' + m.analisis_ia.confianza]">
@@ -410,6 +435,7 @@
                     <td v-else>
                       <div v-for="(d, i) in m.destinos" :key="i" class="enganchado">
                         <i class="fas fa-link"></i> {{ d.etiqueta }}<span v-if="m.destinos.length > 1" class="sub"> · $ {{ formatMonto(d.importe) }}</span>
+                        <span v-if="d.borrado" class="badge badge-falta">se borró{{ d.borrado_el ? ` el ${formatFecha(d.borrado_el)}` : '' }}</span>
                         <div v-if="d.detalle" class="sub">{{ d.detalle }}</div>
                       </div>
                       <div v-if="!m.destinos.length" class="enganchado">{{ textoDestinoViejo(m) }}</div>
@@ -616,6 +642,10 @@ export default {
       return { ok: true, texto: `${base} Cada renglón cierra con el saldo del banco: no falta ninguno.${empalme}` };
     },
     // Otro resumen del mismo banco en las mismas fechas: el mismo mes subido dos veces.
+    // Conciliados con algo que se borró: arriba de todo, para engancharlos de nuevo.
+    conBorrado() {
+      return (this.detalle?.movimientos || []).filter((m) => m.estado === "conciliado" && m.con_destino_borrado);
+    },
     repetidos() {
       const yo = this.hermanos.find((h) => h.id === this.detalle?.extracto?.id);
       if (!yo?.repetido) return [];
@@ -867,6 +897,21 @@ export default {
         else this.toast.error(err.response?.data?.message || "No se pudo conciliar");
       } finally { this.guardando = false; }
     },
+    // Pasa el enganche de lo que se borró a lo que lo reemplaza (el mismo cheque
+    // cargado de nuevo, el mismo gasto). No toca el cheque ni el pago.
+    async reenganchar(m, d) {
+      this.guardando = true;
+      try {
+        const r = await api.post(`/extractos/${this.detalle.extracto.id}/reenganchar`, {
+          movimiento_id: m.id, tipo: d.tipo, destino_id: d.destino_id, nuevo_id: d.reemplazo.destino_id,
+        });
+        this.detalle = r.data;
+        this.hoja = null;
+        this.toast.success("Listo: quedó enganchado al que lo reemplaza");
+      } catch (err) {
+        this.toast.error(err.response?.data?.message || "No se pudo enganchar");
+      } finally { this.guardando = false; }
+    },
     enganche(m, p) {
       return { movimiento_id: m.id, tipo: p.tipo, destino_id: p.destino_id, partes: p.tipo === "varios" ? p.partes : undefined, sugerencia: p };
     },
@@ -1055,6 +1100,12 @@ export default {
 .g-hecho { --g: #2563eb; }
 
 .aviso-fuerte { margin-bottom: 14px; border-left: 4px solid #b45309; background: rgba(180,83,9,0.08); color: #92400e; font-size: 0.9rem; line-height: 1.5; }
+.borrado-fila { margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(180,83,9,0.35); }
+.borrado-mov { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.borrado-mov .desc { flex: 1; min-width: 200px; }
+.borrado-det { margin-top: 4px; font-size: 0.86rem; }
+.borrado-acc { display: inline-flex; gap: 6px; margin-left: 8px; }
+.aviso-cheque { margin: 4px 0; padding: 4px 8px; border-radius: 6px; background: rgba(180,83,9,0.10); color: #92400e; font-size: 0.84rem; }
 .cab-der { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .nw { white-space: nowrap; }
 
