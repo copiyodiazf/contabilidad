@@ -31,6 +31,8 @@ import MovimientoFondos from "../models/MovimientoFondos.js";
 import ObligacionRelacionada from "../models/ObligacionRelacionada.js";
 import CancelacionRelacionada from "../models/CancelacionRelacionada.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
+import Caja from "../models/Caja.js";
+import MovimientoCaja from "../models/MovimientoCaja.js";
 import Usuario from "../models/Usuario.js";
 import Empleado from "../models/Empleado.js";
 import { authMiddleware } from "./auth.js";
@@ -141,7 +143,7 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
   const numeros = [...new Set(movimientos.flatMap((m) => [String(m.referencia || ""), ...(String(m.descripcion || "").match(/\d{6,}/g) || [])])
     .map((x) => x.replace(/\D/g, "").replace(/^0+/, "")).filter((x) => x.length >= 6 && x.length <= 12))];
 
-  const [cheques, gastos, gastosAdmin, socios, inversiones, rescates, cobros, certificados, anticipos, fondos, obligaciones, cancelaciones, rubros, conceptos, empleados] = await Promise.all([
+  const [cheques, gastos, gastosAdmin, socios, inversiones, rescates, cobros, certificados, anticipos, fondos, obligaciones, cancelaciones, rubros, conceptos, empleados, cajas] = await Promise.all([
     // Un cheque que paga varias facturas se debita UNA vez por el total: se propone unido.
     Cheque.findAll({ where: { [Op.or]: [{ fecha_vencimiento: enRango }, ...(numeros.length ? [{ numero: { [Op.in]: numeros } }] : [])] }, transaction }).then(unirCompartidos),
     // Los que se pagan con cheques (echeq o físico) se enganchan por cheque.
@@ -166,6 +168,8 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
     ConceptoGasto.findAll({ attributes: ["id", "nombre"], transaction }),
     // El CUIT de cada empleado: los gastos de sueldos y jornales no lo guardan, y el DEBIN trae solo el CUIT.
     Empleado.findAll({ attributes: ["id", "nombre", "apellido", "cuit"], paranoid: false, transaction }),
+    // Lo que se le dio a la caja de un socio, o lo que devolvió: no es gasto, pero pasó por el banco.
+    MovimientoCaja.findAll({ where: { fecha: enRango, tipo: { [Op.in]: ["entrega", "devolucion"] } }, include: [{ model: Caja, as: "caja", required: false, attributes: ["id", "nombre"] }], transaction }),
   ]);
   // El concepto y el rubro, por nombre: varios gastos del mismo concepto que suman un débito.
   const nombreRubro = new Map(rubros.map((r) => [r.id, r.nombre]));
@@ -177,6 +181,7 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
     gastosAdmin: conCuitDeEmpleados(plano(gastosAdmin).map(conNombres), personas),
     socios: plano(socios), inversiones: plano(inversiones), rescates: plano(rescates), cobros: plano(cobros), certificados: plano(certificados),
     anticipos: plano(anticipos), fondos: plano(fondos), obligaciones: plano(obligaciones), cancelaciones: plano(cancelaciones),
+    cajas: plano(cajas),
   };
 }
 
@@ -211,6 +216,7 @@ const LECTORES = {
   fondos: (ids, t) => MovimientoFondos.findAll({ where: { id: ids }, include: [{ model: RubroFlujo, as: "rubro", attributes: ["id", "nombre"] }], transaction: t }),
   obligacion: (ids, t) => ObligacionRelacionada.findAll({ where: { id: ids }, include: [{ model: CuentaRelacionada, as: "cuenta", attributes: ["id", "nombre", "cuit"] }], transaction: t }),
   cancelacion: (ids, t) => CancelacionRelacionada.findAll({ where: { id: ids }, include: [{ model: CuentaRelacionada, as: "cuenta", attributes: ["id", "nombre", "cuit"] }], transaction: t }),
+  caja: (ids, t) => MovimientoCaja.findAll({ where: { id: ids }, include: [{ model: Caja, as: "caja", required: false, attributes: ["id", "nombre"] }], transaction: t }),
 };
 // En qué sección de la hoja va cada destino, como la arma la contadora.
 function seccionDe(tipo, c) {
@@ -227,6 +233,7 @@ function seccionDe(tipo, c) {
     case "anticipo": return "Anticipos cobrados";
     case "fondos": return c.rubro?.nombre || "Movimientos de fondos";
     case "obligacion": case "cancelacion": return `Deudas y créditos: ${c.cuenta?.nombre || "otra empresa"}`;
+    case "caja": return c.tipo === "devolucion" ? "Devoluciones de cajas de socios" : "Plata entregada a cajas de socios";
     default: return "Otros";
   }
 }
@@ -341,7 +348,7 @@ async function hermanosDe(extracto) {
 const MODELO_DE_DESTINO = {
   cheque: Cheque, gasto: Gasto, gasto_admin: GastoAdministrativo, socio: MovimientoSocio, inversion: InversionFinanciera,
   rescate: RescateInversion, cobro: CobroSinImputar, certificado: Certificado, anticipo: AnticipoObra, fondos: MovimientoFondos,
-  obligacion: ObligacionRelacionada, cancelacion: CancelacionRelacionada,
+  obligacion: ObligacionRelacionada, cancelacion: CancelacionRelacionada, caja: MovimientoCaja,
 };
 const dia = (f) => (f ? String(f instanceof Date ? f.toISOString() : f).slice(0, 10) : null);
 const fechaAr = (f) => (f ? dia(f).split("-").reverse().join("/") : "");
@@ -797,7 +804,8 @@ router.get("/:id/hoja", authMiddleware, puedeVerCostos, async (req, res) => {
 // lo que todavía le queda libre para enganchar. Elige uno o varios, y la
 // confirmación pasa por las mismas reglas que una propuesta.
 const LISTA_DE = { cheque: "cheques", gasto: "gastos", gasto_admin: "gastosAdmin", socio: "socios", inversion: "inversiones", rescate: "rescates",
-  cobro: "cobros", certificado: "certificados", anticipo: "anticipos", fondos: "fondos", obligacion: "obligaciones", cancelacion: "cancelaciones" };
+  cobro: "cobros", certificado: "certificados", anticipo: "anticipos", fondos: "fondos", obligacion: "obligaciones", cancelacion: "cancelaciones",
+  caja: "cajas" };
 router.get("/:id/buscar", authMiddleware, puedeVerCostos, async (req, res) => {
   try {
     const mov = await MovimientoBancario.findOne({ where: { id: Number(req.query.movimiento_id) || 0, extracto_id: req.params.id } });

@@ -23,6 +23,8 @@ import { sequelize, DataTypes } from "../database.js";
 export const TIPOS_ENGANCHE = [
   "cheque", "gasto", "gasto_admin", "socio", "inversion", "rescate", "cobro", "certificado",
   "anticipo", "fondos", "obligacion", "cancelacion",
+  // La plata que se le da a la caja de un socio (o que devuelve): movimientos_caja.
+  "caja",
 ];
 
 const MovimientoBancarioEnganche = sequelize.define(

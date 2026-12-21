@@ -628,7 +628,7 @@ const TEXTO_RAZON = [
 const TIPOS_BUSQUEDA = {
   cheque: "Cheque", gasto: "Gasto de obra", gasto_admin: "Gasto de oficina", socio: "Socio", inversion: "Inversión",
   rescate: "Rescate", cobro: "Cobro sin obra", certificado: "Certificado", anticipo: "Anticipo", fondos: "Movimiento de fondos",
-  obligacion: "Deuda o crédito", cancelacion: "Devolución",
+  obligacion: "Deuda o crédito", cancelacion: "Devolución", caja: "Caja de un socio",
 };
 
 export default {

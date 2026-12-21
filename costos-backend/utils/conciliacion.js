@@ -328,6 +328,14 @@ const TIPOS = [
   { tipo: "cancelacion", lista: "cancelaciones", sentido: (c) => (c.sentido === "cobramos" ? "credito" : "debito"), importe: (c) => c.importe, fecha: (c) => c.fecha,
     nombre: (c) => c.cuenta?.nombre, cuit: (c) => c.cuenta?.cuit,
     etiqueta: (c) => `${c.sentido === "cobramos" ? "Devolución de" : "Devolución a"} ${c.cuenta?.nombre || "otra empresa"}`, detalle: (c) => c.observaciones || null },
+  // La plata que se le da a la caja de un socio sale del banco, aunque no sea
+  // gasto; la que devuelve, entra. El cheque de $ 20.000.000 del 14/08 de MDF fue
+  // dos préstamos y $ 24.779 que quedaron en la caja de un socio, y esa parte no
+  // tenía con qué engancharse (pedido de un socio, 21/12/2026).
+  { tipo: "caja", lista: "cajas", sentido: (m) => (m.tipo === "devolucion" ? "credito" : "debito"), importe: (m) => m.importe, fecha: (m) => m.fecha,
+    nombre: (m) => m.caja?.nombre,
+    etiqueta: (m) => `${m.tipo === "devolucion" ? "Devolución de la" : "Entrega a la"} ${m.caja?.nombre || "caja del socio"}`,
+    detalle: (m) => m.observaciones || m.referencia || null, vale: (m) => ["entrega", "devolucion"].includes(m.tipo) },
 ];
 const POR_TIPO = Object.fromEntries(TIPOS.map((t) => [t.tipo, t]));
 export const TIPOS_DESTINO = TIPOS.map((t) => t.tipo);
