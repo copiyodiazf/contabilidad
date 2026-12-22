@@ -178,6 +178,16 @@
               <input v-else type="number" step="0.01" v-model="formMov.importe" />
             </div>
           </div>
+          <!-- Un retiro también puede salir de la plata que tiene un socio en su caja. -->
+          <div v-if="puedeSalirDeCaja" class="form-group">
+            <label>¿De dónde salió la plata?</label>
+            <select v-model="formMov.caja_id">
+              <option value="">Del banco o de la empresa</option>
+              <option v-for="c in cajasAbiertas" :key="c.id" :value="c.id">👛 {{ textoCaja(c) }}</option>
+            </select>
+            <small v-if="formMov.caja_id" class="sub bloque">La caja baja. Se corrige o se borra desde Dinero → Cajas de socios.</small>
+          </div>
+          <template v-if="!saleDeCaja">
           <div class="form-group">
             <label>Forma</label>
             <select v-model="formMov.forma">
@@ -206,6 +216,7 @@
               <small v-if="variosCheques" class="sub bloque">El importe del {{ TEXTO[formMov.tipo].toLowerCase() }} es lo que suman los cheques. Cada uno sale en Cheques con su vencimiento y su importe.</small>
             </template>
           </template>
+          </template>
           <div class="form-group"><label>Descripción</label><input v-model="formMov.descripcion" /></div>
           <div class="form-group"><label>Referencia (N° de operación...)</label><input v-model="formMov.referencia" /></div>
           <button class="btn-action ancho" :disabled="guardando" @click="guardarMovimiento(false)">Guardar</button>
@@ -221,6 +232,7 @@ import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina, formatFecha } from "../utils/fechas.js";
 import { labelPago } from "../utils/formasPago.js";
+import { textoCaja } from "../utils/pagoDesdeCaja.js";
 import ChequeSocio, { chequeVacio } from "../components/ChequeSocio.vue";
 
 // "Préstamo" es el que hace el socio (aporte); el que le hace la empresa a él sale de la caja de un socio.
@@ -238,23 +250,27 @@ export default {
     return {
       TEXTO, socios: [], movimientos: [], totales: {},
       filtro: { socio_id: null, tipo: "", desde: "", hasta: "" },
-      formSocio: null, formMov: null, guardando: false,
+      formSocio: null, formMov: null, guardando: false, cajas: [],
       // Con qué tipo arranca "Registrar movimiento" (desde el menú Ingresos, préstamo).
       tipoInicial: "retiro",
     };
   },
   computed: {
     hoy() { return hoyArgentina(); },
+    cajasAbiertas() { return this.cajas.filter((c) => c.activa); },
+    // Solo al cargarlo: lo que ya salió de una caja se corrige desde la caja.
+    puedeSalirDeCaja() { return !!this.formMov && !this.formMov.id && this.formMov.tipo === "retiro" && this.cajasAbiertas.length > 0; },
+    saleDeCaja() { return this.puedeSalirDeCaja && !!this.formMov.caja_id; },
     sociosActivos() { return this.socios.filter((s) => s.activo); },
     // Uno dado de baja sin movimientos no tiene nada que mostrar (así quedaron
     // las empresas que se habían cargado como socios).
     sociosVisibles() { return this.socios.filter((s) => s.activo || s.movimientos > 0); },
     // Un retiro o un reintegro en varios cheques: el importe es lo que suman.
-    variosCheques() { return !!this.formMov && this.formMov.tipo !== "aporte" && (this.formMov.cheques || []).length > 1; },
+    variosCheques() { return !!this.formMov && !this.saleDeCaja && this.formMov.tipo !== "aporte" && (this.formMov.cheques || []).length > 1; },
     sumaCheques() { return Math.round((this.formMov?.cheques || []).reduce((t, c) => t + (Number(c.importe) || 0), 0) * 100) / 100; },
   },
   methods: {
-    formatFecha, labelPago,
+    formatFecha, labelPago, textoCaja,
     fmt(v) { return Number(v || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
     // En menos: si la empresa le prestó, él le debe; si no, se le reintegró de más.
     textoSaldo(s) {
@@ -282,7 +298,8 @@ export default {
       this.filtro.socio_id = this.filtro.socio_id === s.id ? null : s.id;
       this.cargarMovimientos();
     },
-    async recargar() { await Promise.all([this.cargarSocios(), this.cargarMovimientos()]); },
+    async cargarCajas() { try { this.cajas = (await api.get("/cajas")).data.cajas || []; } catch { /* sin cajas se carga como siempre */ } },
+    async recargar() { await Promise.all([this.cargarSocios(), this.cargarMovimientos(), this.cargarCajas()]); },
     async guardarSocio() {
       // Sin esto, un doble clic daba de alta al socio dos veces.
       if (this.guardando) return;
@@ -304,7 +321,7 @@ export default {
     nuevoMovimiento() {
       this.formMov = {
         socio_id: this.filtro.socio_id || this.sociosActivos[0]?.id, tipo: this.tipoInicial, fecha: this.hoy,
-        importe: "", forma: "transferencia", descripcion: "", referencia: "", cheque: chequeVacio(),
+        importe: "", forma: "transferencia", descripcion: "", referencia: "", caja_id: "", cheque: chequeVacio(),
         cheques: [{ ...chequeVacio(), importe: "", clave: claveNueva() }],
       };
     },
@@ -345,7 +362,8 @@ export default {
     },
     async guardarMovimiento(permitirDuplicado = false) {
       this.guardando = true;
-      const body = { ...this.formMov, permitir_duplicado: permitirDuplicado };
+      const body = { ...this.formMov, permitir_duplicado: permitirDuplicado, caja_id: this.saleDeCaja ? this.formMov.caja_id : null };
+      if (body.caja_id) body.forma = "efectivo";
       // Los cheques que emite la empresa van en una lista, cada uno con su importe;
       // con uno solo, es el del movimiento.
       const emite = (body.forma === "cheque" || body.forma === "echeq") && body.tipo !== "aporte";

@@ -41,7 +41,7 @@ import { verificarNumeroDeChequera, ChequeraError } from "../utils/chequeras.js"
 import { normalizarCuit } from "../utils/validacion.js";
 import CuentaRelacionada from "../models/CuentaRelacionada.js";
 import { normNombre } from "./cuentasRelacionadas.js";
-import { listarCajas } from "../utils/cajas.js";
+import { listarCajas, cajaParaPagar, sacarDeCaja, responderSiCaja } from "../utils/cajas.js";
 
 const router = express.Router();
 const adminUOperador = hasRole([ROLES.ADMIN, ROLES.OPERATOR]);
@@ -336,6 +336,7 @@ export async function sincronizarChequeSocio(mov, b, socio, { permitirDuplicado,
 
 function responderError(res, e, texto) {
   if (responderSiPeriodoCerrado(res, e)) return;
+  if (responderSiCaja(res, e)) return;
   if (e instanceof ChequeDuplicado) return res.status(409).json({ message: e.message, codigo: "CHEQUE_DUPLICADO" });
   if (e instanceof ChequeraError) return res.status(400).json({ message: e.message, codigo: e.codigo });
   if (e instanceof ChequeSocioError) return res.status(400).json({ message: e.message });
@@ -351,9 +352,21 @@ router.post("/movimientos", authMiddleware, adminUOperador, async (req, res) => 
     if (desde.error) return res.status(400).json({ message: desde.error });
     const b = { ...req.body, tipo: desde.tipo, forma: req.body.forma || "transferencia" };
     const socio = b.socio_id ? await Socio.findByPk(Number(b.socio_id)) : null;
-    if (!validar(res, reglas(b, socio))) return;
+    // Un retiro puede salir de la caja de un socio —la suya o la de otro— y no
+    // solo del banco. Antes se cargaba únicamente desde Cajas de socios, y las
+    // contadoras lo buscan acá y en Gastos (22/12/2026).
+    if (Number(b.caja_id) > 0) b.forma = "efectivo";
+    if (!validar(res, [...reglas(b, socio), [!(Number(b.caja_id) > 0) || b.tipo === "retiro", "De la caja de un socio sale un retiro. Un reintegro o un préstamo del socio van sin caja."]])) return;
     const id = await sequelize.transaction(async (t) => {
       await verificarPeriodo(b.fecha, t);
+      if (Number(b.caja_id) > 0) {
+        const caja = await cajaParaPagar(b.caja_id, { transaction: t });
+        return (await sacarDeCaja({
+          caja, destino: "retiro", socioId: socio.id, fecha: b.fecha, importe: b.importe, concepto: b.descripcion,
+          usuarioId: req.user?.id ?? null, transaction: t,
+          datosSocio: { referencia: b.referencia || null, rubro_flujo_id: desde.rubro?.id || null, concepto_id: desde.concepto?.id || null },
+        })).id;
+      }
       const mov = await MovimientoSocio.create({
         socio_id: socio.id, tipo: b.tipo, fecha: b.fecha, importe: r2(b.importe), forma: b.forma,
         descripcion: b.descripcion ? String(b.descripcion).slice(0, 300) : null,

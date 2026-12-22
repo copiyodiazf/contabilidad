@@ -49,9 +49,9 @@ const OTRA_EMPRESA_CON_CHEQUES = "Si lo pagó otra empresa con un cheque suyo, c
 const OTRA_EMPRESA_Y_SOCIO = "Lo pagó un socio o lo pagó otra empresa: las dos cosas a la vez no.";
 const OTRA_EMPRESA_Y_CONTADO = "Si lo pagó otra empresa, no lleva partes pagadas por la empresa en el momento.";
 // Se pagó con la plata de la empresa que tenía un socio en su caja (utils/cajas.js).
-const CAJA_CON_CHEQUES = "Si se pagó desde la caja de un socio, fue en efectivo: los cheques salen del banco.";
+const CAJA_CON_CHEQUES = "Si una parte se pagó desde la caja de un socio y el resto con cheques, dejá «¿Quién lo pagó?» en la empresa y elegí la caja en esa parte, en «Ya está pagado».";
 const CAJA_Y_OTRO = "Se pagó desde una caja, lo pagó un socio de su bolsillo o lo pagó otra empresa: una sola de las tres.";
-const CAJA_Y_CONTADO = "Si se pagó desde una caja, no lleva partes pagadas en el momento.";
+const CAJA_Y_CONTADO = "Si la caja pagó solo una parte, dejá «¿Quién lo pagó?» en la empresa y elegí la caja en esa parte, en «Ya está pagado».";
 import RendicionCaja from "../models/RendicionCaja.js";
 import { resumirRendiciones } from "../utils/rendiciones.js";
 import {

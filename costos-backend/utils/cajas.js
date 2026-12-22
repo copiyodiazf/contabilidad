@@ -124,6 +124,14 @@ export async function verificarSaldoDeCaja(cajaId, { transaction } = {}) {
   return disponible;
 }
 
+/** La caja elegida para pagar: tiene que existir y estar abierta (cerrada, solo si ya pagaba eso). */
+export async function cajaParaPagar(cajaId, { yaLaUsaba = false, transaction } = {}) {
+  const caja = await Caja.findByPk(Number(cajaId), { transaction });
+  if (!caja) throw new CajaError("La caja elegida no existe.");
+  if (!caja.activa && !yaLaUsaba) throw new CajaError(`La ${caja.nombre} está cerrada: no se paga nada nuevo desde ella.`);
+  return caja;
+}
+
 // Los pagos desde una caja que dejó el formulario del gasto.
 async function pagosDesdeCajaDe(duenio, transaction) {
   const imps = await PagoImputacion.findAll({ where: duenio, transaction });
@@ -230,7 +238,7 @@ export async function asignarCheque({ cajaId, chequeId, transaction }) {
  * créditos— con la caja de donde salió: así cada pantalla lo ve como siempre,
  * el flujo lo cuenta como salida y la caja baja. Tiene que alcanzar.
  */
-export async function sacarDeCaja({ caja, destino, socioId, cuentaId, fecha, importe, concepto, usuarioId, transaction }) {
+export async function sacarDeCaja({ caja, destino, socioId, cuentaId, fecha, importe, concepto, usuarioId, transaction, datosSocio = {} }) {
   const imp = r2(importe);
   const texto = String(concepto || "").trim();
   let creado;
@@ -247,6 +255,7 @@ export async function sacarDeCaja({ caja, destino, socioId, cuentaId, fecha, imp
     creado = await MovimientoSocio.create({
       socio_id: socio.id, tipo: destino === "retiro" ? "retiro" : PRESTAMO_AL_SOCIO, fecha, importe: imp, forma: "efectivo",
       descripcion: (texto || `Desde la ${caja.nombre}`).slice(0, 300), caja_id: caja.id, creado_por_id: usuarioId || null,
+      ...datosSocio, // el rubro, el concepto y la referencia, si se cargó desde Gastos o Socios
     }, { transaction });
   }
   await verificarSaldoDeCaja(caja.id, { transaction });
@@ -328,7 +337,7 @@ export async function movimientosDeCaja(cajaId, { transaction } = {}) {
       detalle: g?.descripcion || "Pago sin comprobante",
       proveedor: g?.proveedor || null,
       destino: i0?.gasto_id ? (g?.obra?.nombre || "Obra") : (i0?.gasto_admin_id ? "Casa central" : null),
-      desde_el_gasto: p.referencia === MARCA_CAJA,
+      desde_el_gasto: p.referencia === MARCA_CAJA || p.origen === "contado",
     });
   }
   // Los retiros y préstamos que salieron de la caja.

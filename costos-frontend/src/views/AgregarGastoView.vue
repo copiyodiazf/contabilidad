@@ -551,10 +551,11 @@
           </p>
           <template v-if="form.ya_pagado">
             <div v-for="(p, i) in form.pagos_contado" :key="i" class="pago-fila">
-              <select v-model="p.medio" @change="p.auto = false">
+              <select :value="medioDeParte(p)" @change="ponerMedio(p, $event.target.value); p.auto = false">
                 <option value="transferencia">🏦 Transferencia</option>
                 <option value="efectivo">💵 Efectivo</option>
                 <option value="debito_automatico">🔁 Débito automático</option>
+                <option v-for="c in cajasDePartes(cajas, form.pagos_contado)" :key="c.id" :value="'caja:' + c.id">👛 {{ textoCaja(c) }}</option>
               </select>
               <input type="date" v-model="p.fecha" :max="hoyMax" title="Fecha del pago" />
               <input type="number" v-model="p.importe" step="0.01" min="0" placeholder="Importe" @input="p.auto = false" />
@@ -569,6 +570,7 @@
               <button type="button" class="link-contado" @click="agregarPago('transferencia')">+ Transferencia</button>
               <button type="button" class="link-contado" @click="agregarPago('efectivo')">+ Efectivo</button>
               <button type="button" class="link-contado" @click="agregarPago('debito_automatico')">+ Débito</button>
+              <button v-if="cajaConPlata" type="button" class="link-contado" title="Con la plata de la empresa que tiene un socio en su caja" @click="agregarPago('caja:' + cajaConPlata.id)">+ Desde la caja de un socio</button>
               <button type="button" class="link-contado" @click="pagarConCheque('echeq')">+ Echeq</button>
               <button type="button" class="link-contado" @click="pagarConCheque('cheque')">+ Cheque físico</button>
             </div>
@@ -602,10 +604,11 @@
             <div v-for="(pc, i) in form.pagos_contado" :key="i" class="contado-campos">
               <div class="form-group" style="margin:0; flex:1; min-width:150px;">
                 <label>Medio *</label>
-                <select v-model="pc.medio">
+                <select :value="medioDeParte(pc)" @change="ponerMedio(pc, $event.target.value)">
                   <option value="transferencia">Transferencia</option>
                   <option value="efectivo">Efectivo</option>
                   <option value="debito_automatico">Débito automático</option>
+                    <option v-for="c in cajasDePartes(cajas, form.pagos_contado)" :key="c.id" :value="'caja:' + c.id">👛 {{ textoCaja(c) }}</option>
                 </select>
               </div>
               <div class="form-group" style="margin:0; flex:1; min-width:130px;">
@@ -679,6 +682,7 @@
 </template>
 
 <script>
+import { medioDeParte, ponerMedio, cajasDePartes, textoCaja } from "../utils/pagoDesdeCaja.js";
 import api from "../config/axios.Config.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina } from "../utils/fechas.js";
@@ -780,6 +784,8 @@ export default {
     // Las que pueden pagar por nosotros: las de Deudas y créditos (no las que solo tienen facturas de IVA).
     cuentasQuePagan() { return this.cuentasRelacionadas.filter((c) => !c.solo_facturas_iva); },
     empresaQuePago() { return this.cuentasQuePagan.find((c) => c.id === Number(this.form.pagado_por_cuenta_id)) || null; },
+    // La que se propone para pagar una parte: la abierta que tiene más plata.
+    cajaConPlata() { return this.cajas.filter((c) => c.activa).sort((a, b) => Number(b.saldo) - Number(a.saldo))[0] || null; },
     // Las cajas abiertas, y la del gasto aunque ya esté cerrada (para poder corregirlo).
     cajasParaElegir() { return this.cajas.filter((c) => c.activa || c.id === Number(this.form.pagado_por_caja_id)); },
     cajaQuePago() { return this.cajas.find((c) => c.id === Number(this.form.pagado_por_caja_id)) || null; },
@@ -1033,12 +1039,15 @@ export default {
         });
       }
     },
+    medioDeParte, ponerMedio, cajasDePartes, textoCaja,
     // Otro pago: por lo que falta.
     agregarPago(medio) {
       this.form.hay_contado = true;
       for (const p of this.form.pagos_contado) p.auto = false;
       const falta = this.faltaConAparte > 0 ? Math.round(this.faltaConAparte * 100) / 100 : "";
-      this.form.pagos_contado.push({ medio, importe: falta, fecha: this.form.fecha || hoyArgentina(), auto: false });
+      const parte = { importe: falta, fecha: this.form.fecha || hoyArgentina(), auto: false };
+      ponerMedio(parte, medio);
+      this.form.pagos_contado.push(parte);
     },
     quitarPago(i) {
       this.form.pagos_contado.splice(i, 1);
@@ -1077,7 +1086,7 @@ export default {
       if (this.form.pagado_por_caja_id) return [];
       return (this.form.pagos_contado || [])
         .filter((p) => Number(p.importe) > 0)
-        .map((p) => ({ medio: p.medio, fecha: p.fecha || this.form.fecha, importe: this.aPesos(p.importe) }));
+        .map((p) => ({ medio: p.medio, fecha: p.fecha || this.form.fecha, importe: this.aPesos(p.importe), caja_id: p.caja_id || null }));
     },
     // Al editar: si el gasto tiene pagos hechos en la carga, se muestra "Ya
     // está pagado" con ellos. Uno solo por el total, con la forma de pago del
@@ -1278,7 +1287,7 @@ export default {
           cheques: (g.cheques || []).map((c) => ({ ...c, paga_otros: Number(c.importe_papel) > 0, importe_total: c.importe_papel ? Number(c.importe_papel) : "" })),
           hay_contado: Number(g.monto_contado) > 0,
           pagos_contado: (g.pagos_contado || []).map((p) => ({
-            medio: p.medio, importe: this.aMoneda(p.importe, g), fecha: (p.fecha || "").slice(0, 10),
+            medio: p.medio, importe: this.aMoneda(p.importe, g), fecha: (p.fecha || "").slice(0, 10), caja_id: p.caja_id || null,
           })),
           pagos_aparte: pagosAparteDe(g, this.aMoneda),
           contado_inicial: sumaAparte((g.pagos_contado || []).map((p) => ({ importe: this.aMoneda(p.importe, g) }))),

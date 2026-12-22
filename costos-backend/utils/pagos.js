@@ -19,6 +19,7 @@ import PagoImputacion from "../models/PagoImputacion.js";
 import Cheque from "../models/Cheque.js";
 import { verificarPeriodo } from "./periodos.js";
 import { esFecha, esFechaNoFutura } from "./validacion.js";
+import { cajaParaPagar, verificarSaldoDeCaja } from "./cajas.js";
 
 export const VIGENTES = ["previsto", "confirmado"];
 
@@ -294,7 +295,7 @@ export async function partesContadoDe(duenio, transaction) {
   return imputaciones
     .map((i) => ({
       pago_id: i.pago_id, importe: redondear(i.importe), medio: i.pago.medio,
-      fecha: String(i.pago.fecha).slice(0, 10), origen: i.pago.origen,
+      fecha: String(i.pago.fecha).slice(0, 10), origen: i.pago.origen, caja_id: i.pago.caja_id || null,
     }))
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.pago_id - b.pago_id);
 }
@@ -326,7 +327,7 @@ export async function partesContadoPorComprobante(campo, ids, transaction) {
     const id = i[campo];
     if (!mapa.has(id)) mapa.set(id, []);
     mapa.get(id).push({
-      importe: redondear(i.importe), medio: i.pago.medio, fecha: String(i.pago.fecha).slice(0, 10),
+      importe: redondear(i.importe), medio: i.pago.medio, fecha: String(i.pago.fecha).slice(0, 10), caja_id: i.pago.caja_id || null,
     });
   }
   for (const partes of mapa.values()) partes.sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -363,6 +364,11 @@ export function resumirContado(partes) {
  * de importe, de medio o de fecha, se agregan los que falten y se van los que
  * sobren. Solo toca los pagos que puso el sistema (origen "contado"), nunca
  * uno cargado a mano.
+ *
+ * Una parte puede salir de la caja de un socio (`caja_id`; 22/12/2026): la pala
+ * cargadora de MDF se pagó con $ 11.000.000 de la caja de un socio, una
+ * transferencia y dos cheques. Hasta entonces la caja se podía elegir solo si
+ * pagaba el gasto entero, y esa parte quedaba como efectivo de la empresa.
  */
 export async function sincronizarPagosContado({ duenio, partes, fecha, usuarioId = null, transaction }) {
   const existentes = await Pago.findAll({
@@ -372,8 +378,12 @@ export async function sincronizarPagosContado({ duenio, partes, fecha, usuarioId
     transaction,
   });
   const quedan = (partes || [])
-    .map((p) => ({ importe: redondear(p.importe), medio: p.medio, fecha: p.fecha || fecha }))
+    .map((p) => ({ importe: redondear(p.importe), medio: p.medio, fecha: p.fecha || fecha, caja_id: p.caja_id }))
     .filter((p) => p.importe > 0);
+  const cajasDeAntes = existentes.map((p) => p.caja_id).filter(Boolean);
+  for (const id of new Set(quedan.map((p) => p.caja_id).filter(Boolean))) {
+    await cajaParaPagar(id, { yaLaUsaba: cajasDeAntes.includes(id), transaction });
+  }
 
   // Los que ya estaban se reusan en orden: así corregir un importe no borra y
   // vuelve a crear el pago (perdiendo su historia) por cada edición del gasto.
@@ -384,10 +394,12 @@ export async function sincronizarPagosContado({ duenio, partes, fecha, usuarioId
     // cambia ese mes. Antes un gasto de noviembre con una transferencia del
     // 28/09 dejaba un pago confirmado en septiembre cerrado.
     if (pago && parte) {
-      const cambia = redondear(pago.importe) !== parte.importe || pago.medio !== parte.medio ||
+      // Quien no habla de la caja (una pantalla vieja) no la saca, salvo que cambie el medio.
+      const caja = parte.caja_id === undefined ? (parte.medio === "efectivo" ? pago.caja_id : null) : parte.caja_id;
+      const cambia = redondear(pago.importe) !== parte.importe || pago.medio !== parte.medio || (pago.caja_id || null) !== (caja || null) ||
         String(pago.fecha).slice(0, 10) !== String(parte.fecha).slice(0, 10);
       if (cambia) await verificarPeriodo([pago.fecha, parte.fecha], transaction, "un pago hecho en el momento");
-      await pago.update({ importe: parte.importe, medio: parte.medio, fecha: parte.fecha }, { transaction });
+      await pago.update({ importe: parte.importe, medio: parte.medio, fecha: parte.fecha, caja_id: caja || null }, { transaction });
       await PagoImputacion.update({ importe: parte.importe }, { where: { pago_id: pago.id }, transaction });
     } else if (pago) {
       await verificarPeriodo(pago.fecha, transaction, "un pago hecho en el momento");
@@ -398,17 +410,20 @@ export async function sincronizarPagosContado({ duenio, partes, fecha, usuarioId
       const nuevo = await Pago.create({
         fecha: parte.fecha, medio: parte.medio, importe: parte.importe, estado: "confirmado", origen: "contado",
         observaciones: "Parte pagada en el momento; el resto va en cheque.",
-        creado_por_id: usuarioId,
+        creado_por_id: usuarioId, caja_id: parte.caja_id || null,
       }, { transaction });
       await PagoImputacion.create({ pago_id: nuevo.id, ...duenio, importe: parte.importe }, { transaction });
     }
   }
+  // Cada caja tiene que alcanzar para lo que se pagó con ella.
+  for (const id of new Set(quedan.map((p) => p.caja_id).filter(Boolean))) await verificarSaldoDeCaja(id, { transaction });
   return quedan.length;
 }
 
 /**
  * Las partes pagadas en el momento, leídas del cuerpo del pedido:
- *   { partes: [{ importe, medio, fecha }], monto, medio, valido }
+ *   { partes: [{ importe, medio, fecha, caja_id }], monto, medio, valido }
+ * Lo que salió de la caja de un socio (`caja_id`) es siempre efectivo.
  *
  * Aceptan dos formas: `pagos_contado` (la lista, que puede traer dos
  * transferencias) o `monto_contado` + `medio_contado` (una sola parte, como
@@ -431,7 +446,10 @@ export function leerContado(body) {
   }
   const partes = crudas
     .filter((p) => p && !(p.importe === undefined || p.importe === null || p.importe === "" || Number(p.importe) === 0))
-    .map((p) => ({ importe: redondear(p.importe), medio: p.medio, fecha: p.fecha ? String(p.fecha).slice(0, 10) : null }));
+    .map((p) => ({
+      importe: redondear(p.importe), medio: Number(p.caja_id) > 0 ? "efectivo" : p.medio, fecha: p.fecha ? String(p.fecha).slice(0, 10) : null,
+      caja_id: p.caja_id === undefined ? undefined : (Number(p.caja_id) || null),
+    }));
   // La fecha también: "31/10/2026" llegaba a la base y daba un 500, y una del
   // año que viene dejaba un pago confirmado en el futuro.
   const valido = partes.every((p) => Number.isFinite(p.importe) && p.importe > 0 && MEDIOS_CONTADO.includes(p.medio) &&
