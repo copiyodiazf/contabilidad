@@ -57,7 +57,8 @@
           <!-- Caución: lo normal es cargarle las facturas, cada una a su obra. -->
           <button v-if="esCaucion" class="btn-action seg-btn" @click="cargarFacturasDe(p)">Cargar sus facturas</button>
           <button :class="['btn-action', 'seg-btn', { 'seg-btn-sec': esCaucion }]" @click="abrirReparto(p)">{{ esCaucion ? 'Repartir por importe' : 'Repartir' }}</button>
-          <button v-if="esCaucion && authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
+          <router-link :to="{ name: 'GastosAdmin', query: { editar: p.id, volver: $route.fullPath } }" class="btn-sm" title="Corregir el pago: fecha, importe, proveedor o rubro">✏️ Editar</router-link>
+          <button v-if="authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
         </template>
       </div>
     </div>
@@ -295,9 +296,9 @@
                     <button v-if="!p.por_factura" class="btn-sm" :title="p.reparto_pendiente ? 'Repartir' : 'Corregir el reparto'" @click="abrirReparto(p)">
                       {{ p.reparto_pendiente ? 'Repartir' : '✏️ Reparto' }}
                     </button>
-                    <router-link :to="{ name: 'GastosAdmin', query: { editar: p.id, volver: $route.fullPath } }" class="btn-sm" title="Ver o corregir el pago"><i class="fas fa-receipt"></i></router-link>
+                    <router-link :to="{ name: 'GastosAdmin', query: { editar: p.id, volver: $route.fullPath } }" class="btn-sm" title="Corregir el pago: fecha, importe, proveedor o rubro">✏️ Editar</router-link>
                   </template>
-                  <button v-if="esCaucion && authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
+                  <button v-if="authStore.isAdmin" class="btn-sm seg-borrar" title="Borrar el pago" :disabled="borrando === p.id" @click="borrarPago(p)">🗑 Borrar</button>
                 </td>
               </tr>
             </tbody>
@@ -583,8 +584,8 @@ export default {
         `Vas a borrar el pago del ${formatFecha(p.fecha)} a ${p.proveedor || "la aseguradora"} por $${this.fmt(p.monto)}.`, "",
         ...(p.facturas_poliza ? [`• Se borran también sus ${p.facturas_poliza} factura(s) de pólizas.`] : []),
         sueltos.length
-          ? `• ${sueltos.length === 1 ? `El cheque N° ${n} no se borra: queda` : `Los cheques N° ${n} no se borran: quedan`} sin gasto. En el lote nuevo elegí la forma de pago "Cheque" y "Usar un cheque ya emitido".`
-          : "• El pago se borra con él: el mes baja ese importe hasta que cargues el lote nuevo con \"Ya está pagado\" y la fecha en que salió.",
+          ? `• ${sueltos.length === 1 ? `El cheque N° ${n} no se borra: queda` : `Los cheques N° ${n} no se borran: quedan`} sin gasto. ${this.esCaucion ? "En el lote nuevo" : "Al cargarlo de nuevo"} elegí la forma de pago "Cheque" y "Usar un cheque ya emitido".`
+          : "• El pago se borra con él: el mes baja ese importe hasta que lo cargues de nuevo con \"Ya está pagado\" y la fecha en que salió.",
         "• No se puede recuperar desde la pantalla.", "", "¿Seguir? Después te va a pedir el motivo.",
       ];
       if (!confirm(lineas.join("\n"))) return;

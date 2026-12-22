@@ -457,13 +457,15 @@ async function guardarNomina(req, res, { primero }) {
 router.post("/nomina", authMiddleware, hasRole(["admin", "operator"]), (req, res) => guardarNomina(req, res, { primero: true }));
 router.put("/nomina", authMiddleware, hasRole(["admin", "operator"]), (req, res) => guardarNomina(req, res, { primero: false }));
 
-// Borrar un pago de caución, para volver a cargarlo como lote de facturas.
+// Borrar un pago de seguros o de caución, para volver a cargarlo bien. Los del
+// personal se podían borrar solo desde Gastos de la oficina y la contadora no lo
+// encontraba: había cargado una póliza como seguro del personal (MDF, 22/12/2026).
 router.delete("/:id", authMiddleware, hasRole(["admin"]), async (req, res) => {
   try {
     const g = await GastoAdministrativo.findByPk(req.params.id);
     if (!g) return res.status(404).json({ message: "El pago no existe." });
-    if (tipoDe(g, await rubrosPorTipo()) !== "caucion") {
-      return res.status(400).json({ message: "Ese gasto no es de pólizas de caución: se borra desde Gastos de la oficina." });
+    if (!tipoDe(g, await rubrosPorTipo())) {
+      return res.status(400).json({ message: "Ese gasto no es de seguros ni de pólizas: se borra desde Gastos de la oficina." });
     }
     const sueltos = await sequelize.transaction((t) => borrarGastoAdmin(g, { transaction: t, soltarCheques: true }));
     const n = sueltos.map((c) => c.numero).join(", ");

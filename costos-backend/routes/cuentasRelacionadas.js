@@ -34,7 +34,7 @@ import { hasRole, ROLES, puedeVerCostos } from "../middlewares/authorization.js"
 import { validar, esFecha, esFechaNoFutura, esMonto, esTexto, enLista, soloCampos } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import {
-  saldoDeObligacion, saldosDeCuenta, puedeCancelar, calcularImputacion, ImputacionInvalida,
+  saldoDeObligacion, materialesDeCuenta, saldosDeCuenta, puedeCancelar, calcularImputacion, ImputacionInvalida,
 } from "../utils/cuentasRelacionadas.js";
 import { buscarDuplicado } from "../utils/cheques.js";
 import { pdfDeCuenta, nombreDelPdf } from "../utils/estadoCuentaPdf.js";
@@ -184,6 +184,7 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       return {
         ...c.toJSON(),
         saldos: saldosDeCuenta(suyas, imps),
+        materiales: materialesDeCuenta(suyas, imps),
         a_vencer: { por_moneda: aVencer.porMonedaDe(c.id) },
         solo_facturas_iva: conFacturasIva.has(c.id) && !suyas.length && !conCancelaciones.has(c.id),
       };
@@ -375,6 +376,8 @@ async function detalleDeCuenta(id) {
       // Desde cuándo lo que pagó otra empresa entra al flujo en su rubro (la edición lo dice).
       flujo_otra_empresa_desde: PAGADO_POR_OTRA_EMPRESA_DESDE,
       saldos: saldosDeCuenta(obligaciones, imps),
+      // Lo que se debe en materiales, aparte de la plata: qué y cuánto.
+      materiales: materialesDeCuenta(obligaciones, imps),
       // Lo que se debe de capital y lo que se debe de intereses, por separado.
       saldos_capital: saldosDeCuenta(obligaciones.filter((o) => !o.interes_de_id), imps),
       saldos_intereses: saldosDeCuenta(obligaciones.filter((o) => o.interes_de_id), imps),
@@ -418,6 +421,7 @@ async function detalleDeCuenta(id) {
         imputaciones: (c.imputaciones || []).map((i) => ({
           obligacion_id: i.obligacion_id,
           concepto: i.obligacion?.concepto || null,
+          material: i.obligacion?.material_descripcion || null,
           importe: Number(i.importe),
           cantidad: num(i.cantidad),
           unidad: i.obligacion?.material_unidad || null,
@@ -457,10 +461,12 @@ router.get("/:id/pdf", authMiddleware, puedeVerCostos, async (req, res) => {
   }
 });
 
+const sinDato = (v) => v === undefined || v === null || v === "";
+
 // ── POST /api/cuentas-relacionadas/:id/obligaciones — deuda o crédito ────
 // body: { sentido, fecha, tipo: dinero|materiales, moneda, concepto,
 //         dinero:     importe, tipo_cambio (si es en dólares)
-//         materiales: material_descripcion, material_unidad, cantidad, cotizacion_recepcion
+//         materiales: material_descripcion, material_unidad, cantidad, cotizacion_recepcion? (no mueve plata)
 //         gasto_id?, gasto_admin_id?, pago_id?, observaciones? }
 router.post("/:id/obligaciones", authMiddleware, adminUOperador, async (req, res) => {
   try {
@@ -477,13 +483,13 @@ router.post("/:id/obligaciones", authMiddleware, adminUOperador, async (req, res
       [enLista(moneda, MONEDAS), "La moneda tiene que ser pesos o dólares"],
       [esFecha(b.fecha), "Fecha inválida"],
       [!esFecha(b.fecha) || esFechaNoFutura(b.fecha), "La fecha no puede ser posterior a hoy"],
-      [esTexto(b.concepto), "Falta el concepto"],
+      [esMateriales || esTexto(b.concepto), "Falta el concepto"],
       [esMateriales || esMonto(b.importe), "El importe debe ser un número mayor a 0"],
       [esMateriales || moneda !== "USD" || esMonto(b.tipo_cambio),
         "En dólares hace falta el tipo de cambio del día: si después se devuelve en pesos, la diferencia de cambio sale contra ese"],
       [!esMateriales || esTexto(b.material_descripcion), "Falta la descripción del material"],
       [!esMateriales || esMonto(b.cantidad), "La cantidad de material tiene que ser mayor a 0"],
-      [!esMateriales || esMonto(b.cotizacion_recepcion), "Falta la cotización del material al recibirlo"],
+      [!esMateriales || sinDato(b.cotizacion_recepcion) || esMonto(b.cotizacion_recepcion), "La cotización del material tiene que ser mayor a 0 (o quedar vacía)"],
       [!tieneTasa(b.tasa_interes_mensual) || !esMateriales, "El interés mensual es para préstamos en dinero, no en materiales"],
       [!tieneTasa(b.tasa_interes_mensual) || tasaValida(b.tasa_interes_mensual),
         "El interés mensual es un porcentaje mayor a 0 y hasta 100 (por ejemplo 3 para un 3% por mes)"],
@@ -507,7 +513,7 @@ router.post("/:id/obligaciones", authMiddleware, adminUOperador, async (req, res
     if (b.cheque_id && !(await Cheque.findByPk(b.cheque_id))) return res.status(404).json({ message: "El cheque no existe" });
 
     const cantidad = esMateriales ? Math.round(Number(b.cantidad) * 1000) / 1000 : null;
-    const cotizacion = esMateriales ? r2(b.cotizacion_recepcion) : null;
+    const cotizacion = esMateriales && !sinDato(b.cotizacion_recepcion) ? r2(b.cotizacion_recepcion) : null;
 
     const creada = await sequelize.transaction(async (t) => {
       await verificarPeriodo(b.fecha, t, "la deuda cae en ese mes");
@@ -515,12 +521,12 @@ router.post("/:id/obligaciones", authMiddleware, adminUOperador, async (req, res
         cuenta_id: cuenta.id, sentido: b.sentido, fecha: b.fecha,
         tipo, moneda,
         // En materiales, lo que valía al recibirlo.
-        importe: esMateriales ? r2(cantidad * cotizacion) : r2(b.importe),
+        importe: esMateriales ? r2(cantidad * (cotizacion || 0)) : r2(b.importe),
         tipo_cambio: moneda === "USD" && esMonto(b.tipo_cambio) ? Number(b.tipo_cambio) : null,
         material_descripcion: esMateriales ? String(b.material_descripcion).trim().slice(0, 300) : null,
         material_unidad: esMateriales && b.material_unidad ? String(b.material_unidad).trim().slice(0, 30) : null,
         cantidad, cotizacion_recepcion: cotizacion,
-        concepto: String(b.concepto).trim().slice(0, 500),
+        concepto: String(esTexto(b.concepto) ? b.concepto : b.material_descripcion).trim().slice(0, 500),
         gasto_id: b.gasto_id || null, gasto_admin_id: b.gasto_admin_id || null, pago_id: b.pago_id || null,
         cheque_id: b.cheque_id || null,
         tasa_interes_mensual: tieneTasa(b.tasa_interes_mensual) ? Number(b.tasa_interes_mensual) : null,
@@ -537,6 +543,7 @@ router.post("/:id/obligaciones", authMiddleware, adminUOperador, async (req, res
 
 // ── PUT /api/cuentas-relacionadas/obligaciones/:oid — corregir ───────────
 // body: { concepto?, observaciones?, fecha?, importe?, rubro_flujo_id?, concepto_id? }
+// En materiales: material_descripcion?, material_unidad?, cantidad?, cotizacion_recepcion?
 //
 // Lo pidió la contadora de MDF (24/11/2026): una deuda no se podía editar, y la
 // del echeq 16511546 (material de la Bianchi que pagó Falube) no le aparecía
@@ -553,6 +560,8 @@ router.put("/obligaciones/:oid", authMiddleware, adminUOperador, async (req, res
     const vino = (k) => b[k] !== undefined;
     const atada = atadaA(o);
     const cambiaFecha = vino("fecha") && dia(b.fecha) !== dia(o.fecha);
+    // El material: qué, en qué unidad, cuánto y a cuánto. El valor sale de ahí.
+    const tocaMaterial = ["material_descripcion", "material_unidad", "cantidad", "cotizacion_recepcion"].some(vino);
     const cambiaImporte = vino("importe") && r2(b.importe) !== r2(o.importe);
     const g = o.gasto || o.gastoAdmin;
     const cambiaRubro = vino("rubro_flujo_id") && (
@@ -566,7 +575,11 @@ router.put("/obligaciones/:oid", authMiddleware, adminUOperador, async (req, res
       [!cambiaImporte || !atada, `La fecha y el importe de esta deuda ${atada}.`],
       [!cambiaFecha || esFecha(b.fecha), "Fecha inválida"],
       [!cambiaFecha || !esFecha(b.fecha) || esFechaNoFutura(b.fecha), "La fecha no puede ser posterior a hoy"],
-      [!cambiaImporte || o.tipo === "dinero", "En una deuda en materiales el valor sale de la cantidad y la cotización: borrala y cargala de nuevo"],
+      [!cambiaImporte || o.tipo === "dinero", "En una deuda en materiales el valor sale de la cantidad y la cotización"],
+      [!tocaMaterial || o.tipo === "materiales", "Esta deuda es en dinero: no tiene material ni cantidad"],
+      [!vino("material_descripcion") || esTexto(b.material_descripcion), "Falta la descripción del material"],
+      [!vino("cantidad") || esMonto(b.cantidad), "La cantidad de material tiene que ser mayor a 0"],
+      [!vino("cotizacion_recepcion") || sinDato(b.cotizacion_recepcion) || esMonto(b.cotizacion_recepcion), "La cotización del material tiene que ser mayor a 0 (o quedar vacía)"],
       [!cambiaImporte || esMonto(b.importe), "El importe debe ser un número mayor a 0"],
       [!cambiaRubro || !!g, "Esta deuda no viene de un gasto: es plata prestada o devuelta, no un gasto con rubro. " +
         "Si la otra empresa le pagó a un proveedor por nosotros, cargá el gasto en la obra con «¿Quién lo pagó?» → esa empresa."],
@@ -577,7 +590,17 @@ router.put("/obligaciones/:oid", authMiddleware, adminUOperador, async (req, res
     ])) return;
 
     const imps = await imputacionesPor([o.id]);
-    const cancelado = r2(saldoDeObligacion(o, imps.get(o.id) || []).cancelado || 0);
+    const estadoHoy = saldoDeObligacion(o, imps.get(o.id) || []);
+    const cancelado = r2(estadoHoy.cancelado || 0);
+    if (tocaMaterial && estadoHoy.cantidad_devuelta > 0) {
+      if (vino("cantidad") && Number(b.cantidad) < estadoHoy.cantidad_devuelta - 0.0005) {
+        return res.status(400).json({ message: `Ya se devolvieron ${estadoHoy.cantidad_devuelta}: la cantidad no puede quedar por debajo de eso.` });
+      }
+      // La diferencia de cotización de lo devuelto se calculó contra la de antes.
+      if (vino("cotizacion_recepcion") && r2(b.cotizacion_recepcion) !== r2(o.cotizacion_recepcion)) {
+        return res.status(400).json({ message: "Ya tiene devoluciones: la cotización no se cambia. Si está mal, borrá primero la devolución." });
+      }
+    }
     if (cambiaImporte && r2(b.importe) < cancelado - 0.01) {
       return res.status(400).json({
         message: `Ya se devolvieron $${cancelado.toLocaleString("es-AR", { minimumFractionDigits: 2 })}: el importe no puede quedar por debajo de eso.`,
@@ -633,6 +656,14 @@ router.put("/obligaciones/:oid", authMiddleware, adminUOperador, async (req, res
       if (vino("observaciones")) datos.observaciones = String(b.observaciones || "").trim() || null;
       if (cambiaFecha) datos.fecha = b.fecha;
       if (cambiaImporte) datos.importe = r2(b.importe);
+      if (tocaMaterial) {
+        if (vino("material_descripcion")) datos.material_descripcion = String(b.material_descripcion).trim().slice(0, 300);
+        if (vino("material_unidad")) datos.material_unidad = String(b.material_unidad || "").trim().slice(0, 30) || null;
+        if (vino("cantidad")) datos.cantidad = Math.round(Number(b.cantidad) * 1000) / 1000;
+        if (vino("cotizacion_recepcion")) datos.cotizacion_recepcion = sinDato(b.cotizacion_recepcion) ? null : r2(b.cotizacion_recepcion);
+        const cot = datos.cotizacion_recepcion !== undefined ? datos.cotizacion_recepcion : o.cotizacion_recepcion;
+        datos.importe = r2(Number(datos.cantidad ?? o.cantidad) * Number(cot || 0));
+      }
       if (Object.keys(datos).length) await o.update(datos, { transaction: t });
     });
     res.json({ message: "Guardado" });

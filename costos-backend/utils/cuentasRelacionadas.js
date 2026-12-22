@@ -7,10 +7,10 @@
 // Y dos monedas que tampoco se mezclan: un saldo en pesos y otro en dólares.
 // Sumarlos exigiría elegir un tipo de cambio, y cualquiera sería discutible.
 //
-// Una deuda en materiales se mide dos veces: en cantidad (lo que falta
-// devolver) y en plata a la cotización del día que se recibió (lo que suma al
-// saldo). Cuando se devuelve —con material o con dinero— y el material vale
-// otra cosa, esa diferencia de cotización queda registrada aparte.
+// Los MATERIALES van aparte (un socio, 22/12/2026): no son plata, así que no suman
+// al saldo en pesos ni entran al flujo de caja. Lo que se debe de ellos es qué
+// material y cuánto (`materialesDeCuenta`). La cotización es optativa; si está,
+// sirve para saber cuánto pagar si se termina devolviendo en plata.
 
 export const CANCELA = { debemos: "pagamos", nos_deben: "cobramos" };
 export const MONEDAS = ["ARS", "USD"];
@@ -67,11 +67,15 @@ export function saldosDeCuenta(obligaciones = [], imputacionesPor = new Map()) {
 
   for (const o of obligaciones) {
     const s = saldoDeObligacion(o, imputacionesPor.get(o.id) || []);
+    if (s.tipo === "materiales") {
+      for (const [m, d] of Object.entries(s.diferencias)) diferencias[m] = (diferencias[m] || 0) + d;
+      if (s.estado !== "saldada") materialesPendientes++;
+      continue;
+    }
     const t = porMoneda[s.moneda] || porMoneda.ARS;
     if (o.sentido === "debemos") { t.debemos += s.importe; t.pagado += s.cancelado; }
     else { t.nos_deben += s.importe; t.cobrado += s.cancelado; }
     for (const [m, d] of Object.entries(s.diferencias)) diferencias[m] = (diferencias[m] || 0) + d;
-    if (s.tipo === "materiales" && s.estado !== "saldada") materialesPendientes++;
   }
 
   for (const t of Object.values(porMoneda)) {
@@ -88,6 +92,30 @@ export function saldosDeCuenta(obligaciones = [], imputacionesPor = new Map()) {
     // Atajos en pesos, que es lo que más se mira.
     ...porMoneda.ARS,
   };
+}
+
+// "LADRILLOS " y "Ladrillos" son el mismo material.
+const clave = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Lo que se debe en materiales: un renglón por material (y unidad), con lo que
+ * se prestó, lo que se devolvió y lo que falta, de cada lado. No se netean solos
+ * los dos lados: 500 ladrillos de cada uno se devuelven o se dejan, lo decide la gente.
+ */
+export function materialesDeCuenta(obligaciones = [], imputacionesPor = new Map()) {
+  const lado = () => ({ prestado: 0, devuelto: 0, pendiente: 0 });
+  const por = new Map();
+  for (const o of obligaciones) {
+    if (o.tipo !== "materiales") continue;
+    const s = saldoDeObligacion(o, imputacionesPor.get(o.id) || []);
+    const k = `${clave(o.material_descripcion)}|${clave(o.material_unidad)}`;
+    if (!por.has(k)) por.set(k, { clave: k, material: String(o.material_descripcion || "").trim(), unidad: o.material_unidad || null, debemos: lado(), nos_deben: lado() });
+    const l = por.get(k)[o.sentido];
+    l.prestado = r3(l.prestado + s.cantidad);
+    l.devuelto = r3(l.devuelto + s.cantidad_devuelta);
+    l.pendiente = r3(l.pendiente + s.cantidad_pendiente);
+  }
+  return [...por.values()].sort((a, b) => a.material.localeCompare(b.material, "es"));
 }
 
 // ¿Esta cancelación puede imputarse a esta obligación?
@@ -123,7 +151,7 @@ export function calcularImputacion(obligacion, estado, cancelacion, datos) {
     if (forma === "dinero" && monedaPago !== monedaDeuda) {
       throw new ImputacionInvalida(`${nombre}: el material se cotizó en ${monedaDeuda}; pagalo en la misma moneda.`);
     }
-    const cotRecepcion = Number(obligacion.cotizacion_recepcion);
+    const cotRecepcion = Number(obligacion.cotizacion_recepcion) || 0;
     // Pagado en plata, la cotización del día es obligatoria: es lo que se paga.
     // Devuelto en material, si no se dice se toma la misma de cuando se recibió.
     if (forma === "dinero" && !positivo(datos.cotizacion_devolucion)) {
@@ -134,8 +162,9 @@ export function calcularImputacion(obligacion, estado, cancelacion, datos) {
     const importe = r2(cantidad * cotRecepcion);
     const pagado = r2(cantidad * cotDevolucion);
     return {
-      importe, cantidad, cotizacion_devolucion: cotDevolucion,
-      importe_pagado: pagado, diferencia: r2(pagado - importe), moneda_diferencia: monedaDeuda,
+      importe, cantidad, cotizacion_devolucion: cotDevolucion || null,
+      // Sin la cotización de cuando se recibió no hay contra qué comparar.
+      importe_pagado: pagado, diferencia: cotRecepcion ? r2(pagado - importe) : 0, moneda_diferencia: monedaDeuda,
     };
   }
 

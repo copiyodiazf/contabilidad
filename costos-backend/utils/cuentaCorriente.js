@@ -29,7 +29,8 @@ export function cuentaCorrienteMensual(detalle) {
   };
 
   for (const o of obligaciones) {
-    if (o.a_vencer) continue;
+    // Los materiales no son plata: van aparte, por cantidad (materialesDeCuenta).
+    if (o.a_vencer || o.tipo === "materiales") continue;
     const f = fila(o.moneda || "ARS", mesDe(o.fecha));
     if (o.sentido === "debemos") f.nos_presto += Number(o.importe) || 0;
     else f.le_prestamos += Number(o.importe) || 0;
@@ -37,7 +38,7 @@ export function cuentaCorrienteMensual(detalle) {
   for (const c of cancelaciones) {
     for (const i of c.imputaciones || []) {
       const o = deuda.get(i.obligacion_id);
-      if (!o || o.a_vencer) continue;
+      if (!o || o.a_vencer || o.tipo === "materiales") continue;
       const f = fila(o.moneda || "ARS", mesDe(c.fecha));
       const v = Number(i.importe) || 0;
       if (c.compensa_con_id) { if (o.sentido === "debemos") f.compensado += v; }

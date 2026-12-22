@@ -18,7 +18,8 @@
         </div>
       </div>
       <p class="ayuda">
-        Lo que nos debemos con otras empresas, UTE y socios: en pesos, en dólares o en materiales.
+        Lo que nos debemos con otras empresas, UTE y socios: en pesos, en dólares o en materiales
+        (los materiales van aparte, por cantidad: no suman a la plata ni al flujo de caja).
         Va en los dos sentidos: <strong>lo que le debemos</strong> a la otra empresa y
         <strong>lo que nos debe</strong> a nosotros (cuando pagamos algo suyo o le prestamos).
         Se registra a mano: el importe lo decide la contadora.
@@ -120,8 +121,13 @@
                 </template>
               </td>
               <td>
-                <span v-if="f.c.saldos.materiales_pendientes" class="neg">{{ f.c.saldos.materiales_pendientes }} pendiente(s)</span>
-                <span v-else class="sub">—</span>
+                <template v-for="s in ['debemos', 'nos_deben']" :key="s">
+                  <span v-if="materialesPendientes(f.c, s).length" :class="[s === 'debemos' ? 'neg' : 'pos', 'bloque']">
+                    {{ s === 'debemos' ? 'Le debemos' : 'Nos debe' }}
+                    {{ materialesPendientes(f.c, s).slice(0, 2).map((x) => textoMaterial(x, s)).join(', ') }}<template v-if="materialesPendientes(f.c, s).length > 2"> y {{ materialesPendientes(f.c, s).length - 2 }} más</template>
+                  </span>
+                </template>
+                <span v-if="!f.c.saldos.materiales_pendientes" class="sub">—</span>
               </td>
               <td><button class="btn-sm" @click.stop="verDetalle(f.c.id)">Ver movimientos</button></td>
             </tr>
@@ -296,7 +302,55 @@
         </div>
       </div>
 
-      <h4>Deudas y créditos</h4>
+      <!-- Los materiales, aparte de la plata: qué y cuánto debe cada uno (un socio, 22/12/2026). -->
+      <section v-if="detalle.materiales?.length" class="materiales">
+        <h4>🧱 Materiales prestados</h4>
+        <p class="sub">Van por cantidad y aparte: no suman al saldo en plata ni entran al flujo de caja. Es lo de todos los meses.</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Material</th><th>Unidad</th><th class="num">Le debemos</th><th class="num">Nos debe</th></tr></thead>
+            <tbody>
+              <tr v-for="x in detalle.materiales" :key="x.clave">
+                <td><strong>{{ x.material }}</strong></td>
+                <td>{{ x.unidad || '—' }}</td>
+                <td v-for="s in ['debemos', 'nos_deben']" :key="s" class="num">
+                  <strong v-if="x[s].pendiente > 0" :class="s === 'debemos' ? 'neg' : 'pos'">{{ fmtCant(x[s].pendiente) }}</strong>
+                  <span v-else class="sub">{{ x[s].prestado ? 'todo devuelto' : '—' }}</span>
+                  <span v-if="x[s].devuelto > 0" class="sub bloque">prestado {{ fmtCant(x[s].prestado) }} · devuelto {{ fmtCant(x[s].devuelto) }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="cc" :open="!!mes">
+          <summary>Cada préstamo de materiales{{ mes ? ` de ${mesLargo}` : '' }} ({{ materialesDelMes.length }})</summary>
+          <div v-if="materialesDelMes.length" class="table-wrapper">
+            <table>
+              <thead><tr><th>Fecha</th><th></th><th>Material</th><th class="num">Cantidad</th><th class="num">Devuelto</th><th class="num">Falta</th><th>Cotización</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="o in materialesDelMes" :key="o.id">
+                  <td>{{ formatFecha(o.fecha) }}</td>
+                  <td><span :class="['badge', o.sentido === 'debemos' ? 'b-deuda' : 'b-credito']">{{ o.sentido === 'debemos' ? 'Nos prestó' : 'Le prestamos' }}</span></td>
+                  <td><strong>{{ o.material_descripcion }}</strong>
+                    <span v-if="o.concepto && o.concepto !== o.material_descripcion" class="sub bloque">{{ o.concepto }}</span>
+                    <span v-if="o.observaciones" class="sub bloque">{{ o.observaciones }}</span></td>
+                  <td class="num">{{ fmtCant(o.cantidad) }} {{ o.material_unidad || '' }}</td>
+                  <td class="num">{{ o.cantidad_devuelta ? fmtCant(o.cantidad_devuelta) : '—' }}</td>
+                  <td class="num"><strong>{{ fmtCant(o.cantidad_pendiente) }}</strong></td>
+                  <td class="sub">{{ o.cotizacion_recepcion ? `${simbolo(o.moneda)} ${fmt(o.cotizacion_recepcion)} c/u` : '—' }}</td>
+                  <td class="acciones">
+                    <button v-if="authStore.canModify" class="btn-sm btn-edit" title="Editar" @click="abrirEdicion(o)">✏️</button>
+                    <button v-if="authStore.isAdmin" class="btn-sm btn-delete" title="Eliminar" @click="borrarObligacion(o)">🗑</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="vacio">Sin materiales prestados en {{ mesLargo }}.</div>
+        </details>
+      </section>
+
+      <h4>Deudas y créditos en plata</h4>
       <div v-if="!obligacionesDelMes.length" class="vacio">{{ mes ? `Sin movimientos en ${mesLargo}.` : 'Sin movimientos.' }}</div>
       <div v-else class="table-wrapper">
         <table>
@@ -309,13 +363,9 @@
               <td><span :class="['badge', o.sentido === 'debemos' ? 'b-deuda' : 'b-credito']">{{ o.sentido === 'debemos' ? 'Le debemos' : 'Nos debe' }}</span></td>
               <td>
                 <strong>{{ o.concepto }}</strong>
-                <span v-if="o.tipo === 'materiales'" class="sub bloque">
-                  🧱 {{ fmtCant(o.cantidad) }} {{ o.material_unidad || '' }} de {{ o.material_descripcion }}
-                  · a {{ simbolo(o.moneda) }} {{ fmt(o.cotizacion_recepcion) }} c/u al recibir
-                </span>
-                <span v-else-if="o.moneda === 'USD'" class="sub bloque">💵 En dólares · TC al recibir $ {{ fmt(o.tipo_cambio) }}</span>
+                <span v-if="o.moneda === 'USD'" class="sub bloque">💵 En dólares · TC al recibir $ {{ fmt(o.tipo_cambio) }}</span>
                 <span v-if="o.interes_de_id" class="badge b-interes">Interés · mes {{ o.interes_mes }}</span>
-                <span v-else-if="o.tipo !== 'materiales'" class="sub bloque">
+                <span v-else class="sub bloque">
                   <template v-if="o.tasa_interes_mensual">📈 {{ fmtCant(o.tasa_interes_mensual) }}% de interés mensual</template>
                   <a v-if="authStore.canModify" href="#" class="link-interes" @click.prevent="cambiarTasa(o)">
                     {{ o.tasa_interes_mensual ? 'cambiar' : '+ interés mensual' }}
@@ -332,8 +382,7 @@
               </td>
               <td class="num">{{ simbolo(o.moneda) }} {{ fmt(o.importe) }}</td>
               <td class="num">
-                <strong v-if="o.tipo === 'materiales'">{{ fmtCant(o.cantidad_pendiente) }} {{ o.material_unidad || '' }}</strong>
-                <strong v-else>{{ simbolo(o.moneda) }} {{ fmt(o.saldo) }}</strong>
+                <strong>{{ simbolo(o.moneda) }} {{ fmt(o.saldo) }}</strong>
               </td>
               <td>
                 <span v-for="(v, m) in o.diferencias" :key="m" :class="claseDiferencia(o.sentido, v)">{{ simbolo(m) }} {{ fmt(v) }}</span>
@@ -392,15 +441,15 @@
               </td>
               <td>
                 <div v-for="i in c.imputaciones" :key="i.obligacion_id" class="sub">
-                  {{ i.concepto }}:
-                  <template v-if="i.cantidad">{{ fmtCant(i.cantidad) }} {{ i.unidad || '' }} a {{ fmt(i.cotizacion_devolucion) }} c/u</template>
+                  {{ i.material || i.concepto }}:
+                  <template v-if="i.cantidad">{{ fmtCant(i.cantidad) }} {{ i.unidad || '' }}<template v-if="i.cotizacion_devolucion"> a {{ fmt(i.cotizacion_devolucion) }} c/u</template></template>
                   <template v-else>{{ fmt(i.importe) }}</template>
                   <span v-if="i.diferencia" :class="claseDiferencia(c.sentido === 'pagamos' ? 'debemos' : 'nos_deben', i.diferencia)">
                     · dif. {{ simbolo(i.moneda_diferencia) }} {{ fmt(i.diferencia) }}
                   </span>
                 </div>
               </td>
-              <td class="num"><strong>{{ c.forma === 'materiales' ? 'Valor ' : '' }}{{ simbolo(c.moneda) }} {{ fmt(c.importe) }}</strong></td>
+              <td class="num"><span v-if="c.forma === 'materiales'" class="sub">en material</span><strong v-else>{{ simbolo(c.moneda) }} {{ fmt(c.importe) }}</strong></td>
               <td class="acciones-canc">
                 <button v-if="authStore.isAdmin && c.forma !== 'materiales'" class="btn-sm btn-edit" title="Cambiar a qué deudas va"
                   @click="abrirReimputar(c)">✏️</button>
@@ -488,7 +537,7 @@
 
           <div class="fila">
             <div class="form-group"><label>Fecha *</label><input type="date" v-model="formOblig.fecha" :max="hoy" /></div>
-            <div class="form-group">
+            <div v-if="formOblig.tipo === 'dinero' || Number(formOblig.cotizacion_recepcion) > 0" class="form-group">
               <label>{{ formOblig.tipo === 'materiales' ? 'Moneda de la cotización' : 'Moneda' }}</label>
               <select v-model="formOblig.moneda">
                 <option value="ARS">Pesos</option><option value="USD">Dólares</option>
@@ -525,18 +574,23 @@
           </template>
 
           <template v-else>
-            <div class="form-group"><label>Material *</label><input v-model="formOblig.material_descripcion" placeholder="Ej: Cemento Loma Negra 50 kg" /></div>
+            <div class="form-group"><label>Material *</label><input v-model="formOblig.material_descripcion" list="materiales-cargados" placeholder="Ej: Cemento Loma Negra 50 kg" /></div>
+            <datalist id="materiales-cargados"><option v-for="x in materialesDe(formOblig.cuenta_id)" :key="x.clave" :value="x.material" /></datalist>
             <div class="fila tres">
               <div class="form-group"><label>Cantidad *</label><input type="number" step="0.001" min="0" v-model="formOblig.cantidad" /></div>
               <div class="form-group"><label>Unidad</label><input v-model="formOblig.material_unidad" placeholder="bolsas, m³, kg" /></div>
-              <div class="form-group"><label>Cotización c/u al recibir *</label><input type="number" step="0.01" min="0" v-model="formOblig.cotizacion_recepcion" /></div>
+              <div class="form-group"><label>Cotización c/u (opcional)</label><input type="number" step="0.01" min="0" v-model="formOblig.cotizacion_recepcion" /></div>
             </div>
             <div class="total" v-if="Number(formOblig.cantidad) > 0 && Number(formOblig.cotizacion_recepcion) > 0">
               Valor al recibir: {{ simbolo(formOblig.moneda) }} {{ fmt(Number(formOblig.cantidad) * Number(formOblig.cotizacion_recepcion)) }}
             </div>
+            <small class="nota">
+              Va aparte, por cantidad: no suma a la plata que se deben ni entra al flujo de caja.
+              Escribí el material igual que las otras veces, así se suma todo junto.
+            </small>
           </template>
 
-          <div class="form-group"><label>Concepto *</label><input v-model="formOblig.concepto" /></div>
+          <div class="form-group"><label>{{ formOblig.tipo === 'materiales' ? 'Concepto (opcional: para qué obra, quién lo retiró)' : 'Concepto *' }}</label><input v-model="formOblig.concepto" /></div>
           <div class="form-group"><label>Observaciones</label><textarea rows="2" v-model="formOblig.observaciones"></textarea></div>
           <button class="btn-action" style="width:100%;" :disabled="guardando || !obligValida" @click="guardarObligacion">Registrar</button>
         </div>
@@ -559,7 +613,17 @@
                 <input type="number" step="0.01" min="0" v-model="formEdit.importe" />
               </div>
             </div>
-            <small v-if="formEdit.o.cancelado > 0" class="nota">
+            <template v-if="formEdit.o.tipo === 'materiales'">
+              <div class="form-group"><label>Material *</label><input v-model="formEdit.material_descripcion" list="materiales-editar" /></div>
+              <datalist id="materiales-editar"><option v-for="x in detalle?.materiales || []" :key="x.clave" :value="x.material" /></datalist>
+              <div class="fila tres">
+                <div class="form-group"><label>Cantidad *</label><input type="number" step="0.001" min="0" v-model="formEdit.cantidad" /></div>
+                <div class="form-group"><label>Unidad</label><input v-model="formEdit.material_unidad" /></div>
+                <div class="form-group"><label>Cotización c/u (opcional)</label><input type="number" step="0.01" min="0" v-model="formEdit.cotizacion_recepcion" :disabled="formEdit.o.cantidad_devuelta > 0" /></div>
+              </div>
+              <small v-if="formEdit.o.cantidad_devuelta > 0" class="nota">Ya se devolvieron {{ fmtCant(formEdit.o.cantidad_devuelta) }}: la cantidad no puede quedar por debajo.</small>
+            </template>
+            <small v-else-if="formEdit.o.cancelado > 0" class="nota">
               Ya se devolvieron {{ simbolo(formEdit.o.moneda) }} {{ fmt(formEdit.o.cancelado) }}: el importe no puede quedar por debajo.
             </small>
           </template>
@@ -603,7 +667,7 @@
             Rubro: {{ formEdit.o.origen.rubro || 'sin rubro' }}.
             {{ formEdit.o.origen.borrado ? 'El gasto está en la papelera.' : 'Este rubro se cambia desde el gasto (pide datos que acá no están).' }}
           </small>
-          <small v-else-if="formEdit.o.sentido === 'debemos'" class="nota">
+          <small v-else-if="formEdit.o.sentido === 'debemos' && formEdit.o.tipo !== 'materiales'" class="nota">
             No viene de un gasto: es plata prestada, y en el flujo va como préstamo, sin rubro.
             Si la otra empresa le pagó a un proveedor por nosotros, cargá el gasto en la obra con «¿Quién lo pagó?» → esa empresa:
             así va a su rubro y la deuda nace sola.
@@ -741,9 +805,9 @@
           </summary>
           <div v-for="o in aCancelar" :key="o.id" class="imp">
             <div class="imp-desc">
-              <strong>{{ formatFecha(o.fecha) }} · {{ o.concepto }}</strong>
+              <strong>{{ formatFecha(o.fecha) }} · {{ o.tipo === 'materiales' ? o.material_descripcion : o.concepto }}</strong>
               <span class="sub bloque" v-if="o.tipo === 'materiales'">
-                Quedan {{ fmtCant(o.cantidad_pendiente) }} {{ o.material_unidad || '' }} · recibido a {{ simbolo(o.moneda) }} {{ fmt(o.cotizacion_recepcion) }} c/u
+                Quedan {{ fmtCant(o.cantidad_pendiente) }} {{ o.material_unidad || '' }}<template v-if="o.cotizacion_recepcion"> · recibido a {{ simbolo(o.moneda) }} {{ fmt(o.cotizacion_recepcion) }} c/u</template>
               </span>
               <span class="sub bloque" v-else>
                 Saldo {{ simbolo(o.moneda) }} {{ fmt(o.saldo) }}<template v-if="o.moneda === 'USD'"> · TC al recibir $ {{ fmt(o.tipo_cambio) }}</template>
@@ -755,14 +819,14 @@
                 <div class="form-group"><label>Cantidad</label>
                   <input type="number" step="0.001" min="0" :max="o.cantidad_pendiente" v-model="imp(o).cantidad" />
                 </div>
-                <div class="form-group"><label>Cotización c/u hoy{{ formCanc.forma === 'dinero' ? ' *' : '' }}</label>
+                <div v-if="formCanc.forma === 'dinero'" class="form-group"><label>Cotización c/u hoy *</label>
                   <input type="number" step="0.01" min="0" v-model="imp(o).cotizacion_devolucion" :placeholder="fmt(o.cotizacion_recepcion)" />
                 </div>
                 <button type="button" class="link" @click="imp(o).cantidad = o.cantidad_pendiente">todo</button>
               </div>
-              <div class="sub" v-if="Number(imp(o).cantidad) > 0">
-                {{ formCanc.forma === 'dinero' ? 'Se paga' : 'Valor devuelto' }}: {{ simbolo(o.moneda) }} {{ fmt(previa(o).pagado) }}
-                · <span :class="claseDiferencia(o.sentido, previa(o).diferencia)">diferencia de cotización {{ simbolo(o.moneda) }} {{ fmt(previa(o).diferencia) }}</span>
+              <div class="sub" v-if="formCanc.forma === 'dinero' && Number(imp(o).cantidad) > 0">
+                Se paga: {{ simbolo(o.moneda) }} {{ fmt(previa(o).pagado) }}
+                <span v-if="o.cotizacion_recepcion" :class="claseDiferencia(o.sentido, previa(o).diferencia)">diferencia de cotización {{ simbolo(o.moneda) }} {{ fmt(previa(o).diferencia) }}</span>
               </div>
             </template>
 
@@ -781,12 +845,10 @@
           </div>
           </component>
 
-          <div class="total">
-            {{ formCanc.forma === 'materiales' ? 'Valor del material devuelto' : 'Total entregado' }}:
-            {{ simbolo(formCanc.forma === 'materiales' ? 'ARS' : formCanc.moneda) }} {{ fmt(totalCanc) }}
-          </div>
+          <small v-if="formCanc.forma === 'materiales'" class="nota">Se devuelve material: no mueve plata ni entra al flujo de caja.</small>
+          <div v-else class="total">Total entregado: {{ simbolo(formCanc.moneda) }} {{ fmt(totalCanc) }}</div>
           <div class="form-group"><label>Observaciones</label><textarea rows="2" v-model="formCanc.observaciones"></textarea></div>
-          <button class="btn-action" style="width:100%;" :disabled="guardando || totalCanc <= 0" @click="guardarCancelacion">Registrar</button>
+          <button class="btn-action" style="width:100%;" :disabled="guardando || (formCanc.forma === 'materiales' ? cantidadDevuelta <= 0 : totalCanc <= 0)" @click="guardarCancelacion">Registrar</button>
         </div>
       </div>
     </div>
@@ -992,26 +1054,29 @@ export default {
       if (!f.o.atada) {
         if (!f.fecha) return false;
         if (f.o.tipo === "dinero" && !(Number(f.importe) > 0)) return false;
+        if (f.o.tipo === "materiales" && !(String(f.material_descripcion || "").trim() && Number(f.cantidad) > 0)) return false;
       }
       if (this.puedeElegirRubro && f.rubro_flujo_id && this.conceptosDelRubro.length && !f.concepto_id) return false;
       return true;
     },
     obligValida() {
       const f = this.formOblig;
-      if (!f.cuenta_id || !f.sentido || !f.fecha || !String(f.concepto || "").trim()) return false;
-      if (f.tipo === "materiales") {
-        return String(f.material_descripcion || "").trim() && Number(f.cantidad) > 0 && Number(f.cotizacion_recepcion) > 0;
-      }
+      if (!f.cuenta_id || !f.sentido || !f.fecha) return false;
+      if (f.tipo === "materiales") return !!String(f.material_descripcion || "").trim() && Number(f.cantidad) > 0;
+      if (!String(f.concepto || "").trim()) return false;
       if (!(Number(f.importe) > 0)) return false;
       return f.moneda !== "USD" || Number(f.tipo_cambio) > 0;
     },
     tieneMovimientos() {
+      if (this.detalle?.materiales?.length) return true;
       const pm = this.detalle?.saldos?.por_moneda || {};
       return Object.values(pm).some((t) => t.debemos > 0 || t.nos_deben > 0);
     },
     hayDiferencias() { return Object.values(this.detalle?.saldos?.diferencias || {}).some((v) => Math.abs(v) > 0.005); },
     conSaldo() { return (this.detalle?.obligaciones || []).filter((o) => o.estado !== "saldada"); },
-    obligacionesDelMes() { return (this.detalle?.obligaciones || []).filter((o) => !this.mes || String(o.fecha).startsWith(this.mes)); },
+    // Los materiales tienen su propio bloque: en la tabla de abajo, solo la plata.
+    materialesDelMes() { return (this.detalle?.obligaciones || []).filter((o) => o.tipo === "materiales" && (!this.mes || String(o.fecha).startsWith(this.mes))); },
+    obligacionesDelMes() { return (this.detalle?.obligaciones || []).filter((o) => o.tipo !== "materiales").filter((o) => !this.mes || String(o.fecha).startsWith(this.mes)); },
     cancelacionesDelMes() { return (this.detalle?.cancelaciones || []).filter((c) => !this.mes || String(c.fecha).startsWith(this.mes)); },
     // La cuenta mes a mes, como una cuenta corriente (utils/cuentaCorriente.js).
     cuentaCorriente() { return cuentaCorrienteMensual(this.detalle); },
@@ -1092,7 +1157,7 @@ export default {
           : (o.sentido === "debemos" ? "Total que le debemos" : "Total que nos debe");
         const t = por.get(clave) || { clave, moneda: o.moneda || "ARS", valor: 0, pendiente: 0, texto };
         t.valor += Number(o.importe) || 0;
-        if (o.tipo !== "materiales") t.pendiente += Number(o.saldo) || 0;
+        t.pendiente += Number(o.saldo) || 0;
         por.set(clave, t);
       }
       return [...por.values()].sort((a, b) => a.clave.localeCompare(b.clave));
@@ -1102,6 +1167,7 @@ export default {
       for (const c of this.cancelacionesDelMes) {
         // Lo compensado, una vez (las dos mitades son iguales) y en su renglón.
         if (c.compensa_con_id && c.sentido !== "pagamos") continue;
+        if (c.forma === "materiales") continue; // se devolvió material, no plata
         const clave = c.compensa_con_id ? `x-compensado-${c.moneda || "ARS"}` : `${c.sentido}-${c.moneda || "ARS"}`;
         const t = por.get(clave) || { clave, moneda: c.moneda || "ARS", valor: 0,
           texto: c.compensa_con_id ? "Total compensado, sin plata (cada lado)"
@@ -1145,6 +1211,7 @@ export default {
     necesitaTipoCambio() {
       return this.formCanc.moneda === "ARS" && this.aCancelar.some((o) => o.tipo === "dinero" && o.moneda === "USD");
     },
+    cantidadDevuelta() { return this.aCancelar.reduce((s, o) => s + (Number(this.imp(o)?.cantidad) || 0), 0); },
     totalCanc() { return this.aCancelar.reduce((s, o) => s + this.previa(o).pagado, 0); },
 
     // ── Compensar ──
@@ -1371,6 +1438,10 @@ export default {
         this.abrirObligacion({ sentido: "debemos", tipo: "dinero", concepto: "Préstamo recibido" });
       }
     },
+    // Lo que falta devolver en materiales, para la lista de empresas.
+    materialesDe(cuentaId) { return this.cuentas.find((c) => c.id === Number(cuentaId))?.materiales || []; },
+    materialesPendientes(c, sentido) { return (c.materiales || []).filter((x) => x[sentido].pendiente > 0); },
+    textoMaterial(x, sentido) { return `${this.fmtCant(x[sentido].pendiente)} ${x.unidad ? `${x.unidad} de ` : ""}${x.material}`; },
     abrirObligacion(pre = {}) {
       this.formOblig = {
         cuenta_id: this.detalle?.cuenta?.id || null, sentido: "debemos", tipo: "dinero", moneda: "ARS",
@@ -1475,6 +1546,8 @@ export default {
         concepto: o.concepto || "", observaciones: o.observaciones || "",
         fecha: String(o.fecha || "").slice(0, 10), importe: o.importe,
         rubro_flujo_id: o.origen?.rubro_flujo_id || null, concepto_id: o.origen?.concepto_id || null,
+        material_descripcion: o.material_descripcion || "", material_unidad: o.material_unidad || "",
+        cantidad: o.cantidad, cotizacion_recepcion: o.cotizacion_recepcion || "",
       };
       this.modal = "editar-oblig";
       if (o.origen && !this.catalogo.length) {
@@ -1487,6 +1560,10 @@ export default {
       if (!f.o.atada) {
         datos.fecha = f.fecha;
         if (f.o.tipo === "dinero") datos.importe = Number(f.importe);
+        else {
+          Object.assign(datos, { material_descripcion: f.material_descripcion, material_unidad: f.material_unidad, cantidad: f.cantidad });
+          if (!(f.o.cantidad_devuelta > 0)) datos.cotizacion_recepcion = f.cotizacion_recepcion;
+        }
       }
       if (this.puedeElegirRubro && f.rubro_flujo_id) Object.assign(datos, { rubro_flujo_id: f.rubro_flujo_id, concepto_id: f.concepto_id || null });
       this.guardando = true;
@@ -1579,9 +1656,9 @@ export default {
       const i = this.formCanc.imputaciones[o.id] || {};
       if (o.tipo === "materiales") {
         const cant = Number(i.cantidad) || 0;
-        const cot = Number(i.cotizacion_devolucion) || Number(o.cotizacion_recepcion);
+        const cot = Number(i.cotizacion_devolucion) || Number(o.cotizacion_recepcion) || 0;
         const pagado = r2(cant * cot);
-        return { pagado, diferencia: r2(pagado - cant * Number(o.cotizacion_recepcion)) };
+        return { pagado, diferencia: o.cotizacion_recepcion ? r2(pagado - cant * Number(o.cotizacion_recepcion)) : 0 };
       }
       const importe = Number(i.importe) || 0;
       if (o.moneda === "USD" && this.formCanc.moneda === "ARS") {
@@ -1827,6 +1904,7 @@ h4 { margin: 18px 0 8px; color: var(--color-accent); font-size: 0.95rem; }
 .b-a-vencer { background: #e0ecff; color: #1d4ed8; margin-left: 6px; white-space: nowrap; }
 /* Saldo de la cuenta y mes a mes */
 .cr-bloque.neto { background: rgba(100, 116, 139, 0.08); }
+.materiales { margin: 14px 0; padding: 4px 14px 10px; border: 1px solid var(--color-surface-2, #e2e8f0); border-radius: 10px; }
 details.cc { margin: 10px 0 4px; }
 details.cc summary { cursor: pointer; font-weight: 700; font-size: .9rem; color: var(--color-accent, #2a78d6); margin-bottom: 6px; }
 details.cc td, details.cc th { font-size: .84rem; }

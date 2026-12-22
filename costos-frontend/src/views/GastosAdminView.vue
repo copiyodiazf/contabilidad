@@ -980,6 +980,11 @@ export default {
   computed: {
     // Un lote de facturas de caución: cada factura dice su póliza y su obra.
     esCaucion() { return !!this.form.caucion || esRubroDeCaucion(this.rubroElegido); },
+    // Un gasto que estaba en otro rubro (un seguro del personal) y se pasa a
+    // póliza de caución: pide sus facturas, como un lote nuevo.
+    pasaACaucion() {
+      return this.editando && this.esCaucion && !esRubroDeCaucion(this.catalogo.find((r) => r.id === Number(this.form.rubro_original)));
+    },
     // La póliza puede ser de una obra terminada (el fondo de reparo sustituido
     // sigue facturándose hasta la recepción definitiva): todas, las activas primero.
     obrasParaPoliza() {
@@ -1217,7 +1222,14 @@ export default {
     montoFinal(v) { this.seguirAlTotal(v); },
     // Facturas de caución: cada una va a la obra de su póliza (reparto por
     // factura) y se traen las pólizas conocidas para completar el lote.
-    esCaucion(v) { if (v) this.prepararCaucion(); },
+    esCaucion(v) {
+      if (v) return this.prepararCaucion();
+      // Se volvió a otro rubro: la factura vacía que se había agregado se va.
+      if (this.editando && this.modalAgregar) {
+        this.form.facturas = this.form.facturas.filter((f) => f.id || (Number(f.monto_total) > 0 && !f.propuesta));
+        if (!this.form.facturas.length) this.form.reparto_multiple = false;
+      }
+    },
     modalAgregar(v) { if (v && this.esCaucion) this.prepararCaucion(); },
   },
   methods: {
@@ -1276,6 +1288,7 @@ export default {
     },
     editarGasto(g) {
       this.form = {
+        rubro_original: g.rubro_flujo_id || null,
         fecha: g.fecha, descripcion: g.descripcion, categoria: g.categoria,
         proveedor: g.proveedor || "", nro_comprobante: g.nro_comprobante || "",
         // Lo que dice el comprobante: sin lo pagado de más que quedó a favor.
@@ -1474,7 +1487,12 @@ export default {
         if (f.id && !f.destino && !f.repartida) f.destino = "oficina";
       }
       // Un lote nuevo, o un pago que vino de Seguros a que le carguen sus facturas.
-      if ((!this.editando || this.form.caucion) && !this.form.facturas.length) this.agregarFacturaDePoliza();
+      if ((!this.editando || this.form.caucion || this.pasaACaucion) && !this.form.facturas.length) {
+        this.agregarFacturaDePoliza();
+        // El pago ya tiene su importe: la primera factura arranca con él (si son varias, se corrige).
+        const f = this.form.facturas[0];
+        if (this.pasaACaucion && f && Number(this.form.monto) > 0) Object.assign(f, { monto_total: this.form.monto, propuesta: true });
+      }
     },
     async cargarPolizasConocidas() {
       if (this.polizasConocidas) return;
@@ -1507,7 +1525,7 @@ export default {
     // Corregir un pago viejo de caución sin pólizas cargadas no lo exige.
     problemaDelLote() {
       if (!this.esCaucion) return null;
-      const exige = this.form.caucion || !this.editando || this.form.facturas.some((f) => f.poliza_tipo || String(f.poliza_numero || "").trim());
+      const exige = this.form.caucion || this.pasaACaucion || !this.editando || this.form.facturas.some((f) => f.poliza_tipo || String(f.poliza_numero || "").trim());
       if (!exige) return null;
       if (!this.form.facturas.length) return "Cargá las facturas del lote: una por póliza.";
       for (const [i, f] of this.form.facturas.entries()) {

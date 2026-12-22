@@ -11,7 +11,8 @@
 //     cuenta que el "Mes a mes" de la pantalla);
 //   - cada deuda o crédito con lo que se le devolvió y lo que queda;
 //   - cada devolución o cobro, con a qué deuda se imputó.
-// Pesos y dólares no se mezclan nunca.
+// Pesos y dólares no se mezclan nunca, y los materiales van aparte: qué
+// material y cuánto debe cada uno, sin sumar a la plata (un socio, 22/12/2026).
 
 import PDFDocument from "pdfkit";
 import { empresa, marca } from "../config/empresa.js";
@@ -20,6 +21,7 @@ import { cuentaCorrienteMensual } from "./cuentaCorriente.js";
 
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 const num = (n) => Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const cant = (n) => Number(n || 0).toLocaleString("es-AR", { maximumFractionDigits: 3 });
 const SIMBOLO = { ARS: "$", USD: "US$" };
 const plata = (m, n) => `${SIMBOLO[m] || "$"} ${num(n)}`;
 const MONEDAS = ["ARS", "USD"];
@@ -65,13 +67,11 @@ function origenTexto(o) {
 function conceptoDe(o) {
   let t = o.concepto || "";
   if (o.interes_de_id) t = `Interés${o.interes_mes ? ` de ${nombreMes(o.interes_mes)}` : ""}: ${t}`;
-  if (o.tipo === "materiales") t += ` — ${num(o.cantidad)} ${o.material_unidad || ""} de ${o.material_descripcion || "material"}`.replace(/\s+/g, " ");
   return t;
 }
 function estadoDe(o) {
   if (o.a_vencer && o.cheque) return `A vencer: cheque ${o.cheque.numero}, vence ${fechaCorta(o.cheque.fecha_vencimiento)}`;
   if (o.a_vencer) return "A vencer";
-  if (o.tipo === "materiales" && o.estado !== "saldada") return `${ESTADO[o.estado] || o.estado} · faltan ${num(o.cantidad_pendiente)} ${o.material_unidad || ""}`.trim();
   return ESTADO[o.estado] || o.estado || "";
 }
 function comoDe(c) {
@@ -173,7 +173,8 @@ export function pdfDeCuenta(detalle) {
       y += 8;
     };
 
-    if (!monedas.length) {
+    const materiales = detalle.materiales || [];
+    if (!monedas.length && !materiales.length) {
       doc.font("Helvetica").fontSize(11).fillColor(M.textoSuave).text("Todavía no tiene deudas ni créditos cargados.", X0, y + 10, { width: ANCHO, align: "center" });
     }
 
@@ -252,7 +253,7 @@ export function pdfDeCuenta(detalle) {
     }
     for (const [sentido, nombreSec, devuelto] of [["debemos", "Lo que nos prestó", "Le devolvimos"], ["nos_deben", "Lo que le prestamos", "Nos devolvió"]]) {
       for (const m of monedas) {
-        const lista = obligaciones.filter((o) => o.sentido === sentido && (o.moneda || "ARS") === m);
+        const lista = obligaciones.filter((o) => o.sentido === sentido && o.tipo !== "materiales" && (o.moneda || "ARS") === m);
         if (!lista.length) continue;
         const sec = `${nombreSec}${m === "USD" ? " (en dólares)" : ""}`;
         tituloSeccion(`Cómo se compone: ${sec.toLowerCase()}`,
@@ -275,6 +276,21 @@ export function pdfDeCuenta(detalle) {
       }
     }
 
+    // ── Materiales, aparte de la plata ──────────────────────────────────────
+    if (materiales.length) {
+      tituloSeccion("Materiales prestados", "Van por cantidad y aparte: no suman al saldo en plata ni al flujo de caja.");
+      const lado = (l) => ({ t: l.pendiente > 0 ? cant(l.pendiente) : "-", b: l.pendiente > 0, s: l.devuelto > 0 ? `prestado ${cant(l.prestado)}, devuelto ${cant(l.devuelto)}` : "" });
+      tabla(
+        [{ t: "Material", w: 243 }, { t: "Unidad", w: 80 }, { t: "Le debemos", w: 100, der: true }, { t: "Nos debe", w: 100, der: true }],
+        materiales.map((x) => [x.material, x.unidad || "", lado(x.debemos), lado(x.nos_deben)]), { seguir: "Materiales prestados" });
+      tabla(
+        [{ t: "Fecha", w: 52 }, { t: "Quién prestó", w: 78 }, { t: "Material", w: 183 }, { t: "Cantidad", w: 70, der: true }, { t: "Devuelto", w: 70, der: true }, { t: "Falta", w: 70, der: true }],
+        obligaciones.filter((o) => o.tipo === "materiales").map((o) => [fechaCorta(o.fecha), o.sentido === "debemos" ? "Nos prestó" : "Le prestamos",
+          { t: `${o.material_descripcion || "material"}${o.material_unidad ? ` (${o.material_unidad})` : ""}`, s: [o.concepto !== o.material_descripcion ? o.concepto : "", o.observaciones].filter(Boolean).join(" · ") },
+          cant(o.cantidad), cant(o.cantidad_devuelta), { t: cant(o.cantidad_pendiente), b: o.cantidad_pendiente > 0 }]),
+        { seguir: "Materiales prestados" });
+    }
+
     // ── 4. Cómo se fue pagando ──────────────────────────────────────────────
     if (cancelaciones.length) {
       tituloSeccion("Cómo se fue pagando", "Cada devolución o cobro, en orden de fecha, con a qué deuda se imputó.");
@@ -288,13 +304,14 @@ export function pdfDeCuenta(detalle) {
           const que = c.compensa_con_id ? "Compensación" : c.sentido === "pagamos" ? "Le devolvimos" : "Nos devolvió";
           const imps = (c.imputaciones || []).map((i) => {
             const o = deuda.get(i.obligacion_id);
-            const cant = i.cantidad ? ` (${num(i.cantidad)} ${i.unidad || ""})` : "";
-            return `${o ? fechaCorta(o.fecha) + " " : ""}${i.concepto || "deuda"}: ${plata(c.moneda || "ARS", i.importe)}${cant}`;
+            const de = `${o ? fechaCorta(o.fecha) + " " : ""}${i.material || i.concepto || "deuda"}`;
+            if (i.cantidad) return `${de}: ${cant(i.cantidad)} ${i.unidad || ""}`.trim();
+            return `${de}: ${plata(c.moneda || "ARS", i.importe)}`;
           });
           const tandas = [];
           for (let k = 0; k < Math.max(1, imps.length); k += 20) tandas.push(imps.slice(k, k + 20).join("\n") || "-");
           return tandas.map((t, k) => (k === 0
-            ? [fechaCorta(c.fecha), que, { t: comoDe(c), s: c.observaciones || "" }, { t: plata(c.moneda || "ARS", c.importe), b: true }, t]
+            ? [fechaCorta(c.fecha), que, { t: comoDe(c), s: c.observaciones || "" }, { t: c.forma === "materiales" ? "-" : plata(c.moneda || "ARS", c.importe), b: true }, t]
             : ["", { t: "(sigue)", c: M.textoSuave }, "", "", t]));
         }),
         { seguir: "Cómo se fue pagando" },
