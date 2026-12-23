@@ -44,6 +44,23 @@
       <div v-if="informe?.advertencias?.length" class="card avisos">
         <div class="card-title" style="color:#b45309; margin-top:0;">⚠️ El informe puede estar incompleto</div>
         <ul><li v-for="(a, i) in informe.advertencias" :key="i">{{ a }}</li></ul>
+        <!-- Cuáles son los gastos sin pagar: se tocan para abrirlos. -->
+        <details v-if="informe.gastos_sin_pago?.length" class="sin-pago" open>
+          <summary>Cuáles son ({{ informe.gastos_sin_pago.length }})</summary>
+          <table>
+            <thead><tr><th>Fecha</th><th>Gasto</th><th>Dónde</th><th class="num">Importe</th><th>Qué falta</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="g in informe.gastos_sin_pago" :key="g.origen + g.id">
+                <td>{{ g.fecha.split('-').reverse().join('/') }}</td>
+                <td>{{ g.descripcion }}<template v-if="g.proveedor"> · {{ g.proveedor }}</template></td>
+                <td>{{ g.obra || '—' }}</td>
+                <td class="num">$ {{ Number(g.importe).toLocaleString('es-AR', { minimumFractionDigits: 2 }) }}</td>
+                <td>{{ g.cheques.length ? `Debitar el cheque N° ${g.cheques.join(', ')}` : 'Cargar el pago («Ya está pagado»)' }}</td>
+                <td><router-link :to="g.cheques.length ? { name: 'Cheques' } : g.origen === 'obra' ? { name: 'EditarGasto', params: { obraId: g.obra_id, gastoId: g.id }, query: { volver: $route.fullPath } } : { name: 'GastosAdmin', query: { editar: g.id, volver: $route.fullPath } }">Abrir</router-link></td>
+              </tr>
+            </tbody>
+          </table>
+        </details>
       </div>
 
       <template v-if="informe">
@@ -1247,4 +1264,9 @@ tr.inactivo td { opacity: 0.5; }
 .modal-header h3 { margin: 0; color: var(--color-accent); font-size: 1rem; }
 .modal-close { background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--color-text-muted); }
 .entro-salio { margin: 12px 0 0; font-size: .9rem; color: var(--color-text); }
+.sin-pago { margin-top: 8px; color: var(--color-text); }
+.sin-pago summary { cursor: pointer; font-weight: 700; }
+.sin-pago table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 0.88rem; }
+.sin-pago th, .sin-pago td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-surface-2, #e2e8f0); }
+.sin-pago .num { text-align: right; white-space: nowrap; }
 </style>

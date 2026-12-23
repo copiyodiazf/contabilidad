@@ -4,6 +4,7 @@ import { sequelize } from "../database.js";
 import Cheque from "../models/Cheque.js";
 import Gasto from "../models/Gasto.js";
 import Obra from "../models/Obra.js";
+import MovimientoBancarioEnganche from "../models/MovimientoBancarioEnganche.js";
 import GastoAdministrativo from "../models/GastoAdministrativo.js";
 import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
@@ -610,6 +611,15 @@ router.put("/:id", authMiddleware, hasRole(["admin", "operator"]), async (req, r
     }
     // Al revés también: si cargan la fecha de pago, el cheque queda pagado.
     if (datos.fecha_pago && datos.estado === undefined) datos.estado = "pagado";
+
+    // Conciliado con el banco: soltarlo allá ya lo vuelve a pendiente. Desde acá
+    // quedaba el renglón del banco enganchado a un cheque sin debitar.
+    if (datos.estado === "pendiente" && cheque.estado === "pagado") {
+      const grupo = cheque.grupo_id ? (await Cheque.findAll({ where: { grupo_id: cheque.grupo_id }, attributes: ["id"] })).map((c) => c.id) : [cheque.id];
+      if (await MovimientoBancarioEnganche.count({ where: { tipo: "cheque", destino_id: { [Op.in]: grupo } } })) {
+        return res.status(409).json({ message: `El cheque N° ${cheque.numero} está conciliado con el banco: el banco dice que se debitó. Si está mal, soltalo en Dinero → Conciliación bancaria y vuelve solo a pendiente.` });
+      }
+    }
 
     // Lo que cambia la plata del cheque: cuánto vale, cuándo vence (el mes en
     // que es costo) y si cuenta o no (anulado).

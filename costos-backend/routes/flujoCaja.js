@@ -28,6 +28,7 @@ import PagoImputacion from "../models/PagoImputacion.js";
 import Gasto from "../models/Gasto.js";
 import GastoAdministrativo from "../models/GastoAdministrativo.js";
 import Obra from "../models/Obra.js";
+import Cheque from "../models/Cheque.js";
 import Usuario from "../models/Usuario.js";
 import { authMiddleware } from "./auth.js";
 import { hasRole, ROLES, puedeVerCostos } from "../middlewares/authorization.js";
@@ -471,15 +472,36 @@ router.get("/informe", authMiddleware, puedeVerCostos, async (req, res) => {
       (await PagoImputacion.findAll({ include: [{ model: Pago, as: "pago", required: true, where: { estado: "confirmado" } }] }))
         .flatMap((i) => [i.gasto_id && `g${i.gasto_id}`, i.gasto_admin_id && `a${i.gasto_admin_id}`].filter(Boolean))
     );
-    const sinPago = [
-      ...gastosDelMes.filter((g) => !conPago.has(`g${g.id}`)),
-      ...adminDelMes.filter((g) => !conPago.has(`a${g.id}`)),
-    ];
+    // Cuáles son, uno por uno: el aviso decía solo "hay 5" y la contadora de MDF
+    // no los encontraba (22/12/2026). Los que esperan el débito de un cheque van
+    // aparte: ya están pagados, la plata sale cuando el banco lo debita. Uno que
+    // quedó en $ 0 (cubierto por una nota de crédito) no tiene nada que pagar.
+    const impagos = [
+      ...gastosDelMes.filter((g) => !conPago.has(`g${g.id}`)).map((g) => ({ origen: "obra", g, importe: r2(g.monto_total) })),
+      ...adminDelMes.filter((g) => !conPago.has(`a${g.id}`)).map((g) => ({ origen: "oficina", g, importe: r2(g.monto) })),
+    ].filter((x) => x.importe > 0.009);
+    const idsDe = (o) => impagos.filter((x) => x.origen === o).map((x) => x.g.id);
+    const conCheque = impagos.length ? await Cheque.findAll({
+      where: { estado: "pendiente", [Op.or]: [{ gasto_id: { [Op.in]: idsDe("obra") } }, { gasto_admin_id: { [Op.in]: idsDe("oficina") } }] },
+      attributes: ["numero", "gasto_id", "gasto_admin_id"],
+    }) : [];
+    const nombresObra = new Map((await Obra.findAll({ attributes: ["id", "nombre"], where: { id: { [Op.in]: impagos.map((x) => x.g.obra_id).filter(Boolean) } } })).map((o) => [o.id, o.nombre]));
+    const gastosSinPago = impagos.map(({ origen, g, importe }) => ({
+      origen, id: g.id, fecha: String(g.fecha).slice(0, 10), descripcion: g.descripcion, proveedor: g.proveedor || null, importe,
+      obra_id: g.obra_id || null, obra: origen === "obra" ? nombresObra.get(g.obra_id) || null : "Casa central",
+      cheques: conCheque.filter((c) => (origen === "obra" ? c.gasto_id : c.gasto_admin_id) === g.id).map((c) => c.numero),
+    })).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id);
+    const sinPago = gastosSinPago.filter((x) => !x.cheques.length);
+    const esperando = gastosSinPago.filter((x) => x.cheques.length);
+    const cuando = mesesDelPeriodo.length > 1 ? "en este período" : "de este mes";
     if (sinPago.length > 0) {
       advertencias.push(
-        `Hay ${sinPago.length} gasto(s) con fecha ${mesesDelPeriodo.length > 1 ? "en este período" : "de este mes"} sin pago confirmado registrado. ` +
+        `Hay ${sinPago.length} gasto(s) con fecha ${cuando} sin pago confirmado registrado. ` +
         `Este informe es de CAJA: lo que no se pagó no aparece, así que el total está incompleto.`
       );
+    }
+    if (esperando.length > 0) {
+      advertencias.push(`Hay ${esperando.length} gasto(s) con fecha ${cuando} pagados con cheques que todavía no figuran debitados: van a salir cuando se debiten.`);
     }
     if (fueraDeCaja > 0) {
       advertencias.push(
@@ -563,6 +585,8 @@ router.get("/informe", authMiddleware, puedeVerCostos, async (req, res) => {
       saldo_final: r2(inicio.importe + diferencia),
       // Con más de un mes, cada uno con su diferencia y su saldo.
       meses,
+      // Los gastos de las advertencias, uno por uno (la pantalla los enlaza).
+      gastos_sin_pago: gastosSinPago,
       // La plata de la empresa que tiene cada socio en su caja: lo que se le dio
       // no salió, sale con cada gasto que paga. Lo que le queda es parte del
       // saldo al cierre (utils/cajas.js).

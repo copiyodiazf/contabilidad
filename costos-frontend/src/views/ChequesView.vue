@@ -307,7 +307,12 @@
                     <i class="fas fa-check"></i>
                   </button>
                   <button v-if="ch.estado === 'pagado' && authStore.canModify" @click="abrirDebito(ch)" class="btn-sm btn-plano" title="Corregir la fecha de débito">
-                    <i class="fas fa-calendar-day"></i>
+                    <i class="fas fa-calendar-day"></i> Fecha
+                  </button>
+                  <!-- Marcado debitado por error (la contadora de MDF no encontraba cómo, 22/12/2026). Con el nombre
+                       escrito: la flecha sola se confunde con la del historial, que está al lado. -->
+                  <button v-if="ch.estado === 'pagado' && authStore.canModify" @click="deshacerDebito(ch)" class="btn-sm btn-plano" title="Volver a pendiente: no se debitó">
+                    <i class="fas fa-rotate-left"></i> A pendiente
                   </button>
                   <button v-if="['pendiente', 'pagado'].includes(ch.estado) && authStore.canModify" @click="abrirRechazo(ch)" class="btn-sm btn-rechazo" title="Rechazado por el banco">
                     <i class="fas fa-circle-exclamation"></i>
@@ -1170,6 +1175,11 @@ export default {
     reactivarCheque(ch) {
       // Vuelve a contar en el costo y en lo que se le debe al proveedor.
       if (!confirm(`¿Volver a pendiente el cheque N° ${ch.numero} de $${this.formatMonto(ch.importe)}? Vuelve a contar como pago del gasto.`)) return;
+      this.cambiarEstado(ch, "pendiente", "Cheque de vuelta como pendiente");
+    },
+    deshacerDebito(ch) {
+      if (!confirm(`¿Volver a pendiente el cheque N° ${ch.numero} de $${this.formatMonto(ch.importe)}?\n\n` +
+        `Se saca el débito del ${this.formatFecha(ch.fecha_pago)}: la plata deja de figurar como salida ese día y sale cuando lo marques debitado.`)) return;
       this.cambiarEstado(ch, "pendiente", "Cheque de vuelta como pendiente");
     },
     async eliminarCheque(id) {
