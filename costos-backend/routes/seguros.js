@@ -89,13 +89,33 @@ const TIPOS = ["seguros", "caucion"];
 
 async function rubrosPorTipo() {
   const todos = await RubroFlujo.findAll({ order: [["nombre", "ASC"]] });
-  return { seguros: todos.filter(esRubroDeSeguro), caucion: todos.filter(esRubroDeCaucion) };
+  // Los lotes de pólizas (un gasto con facturas que dicen su póliza) son caución
+  // aunque estén en otro rubro: la contadora de Falube los lleva en GASTOS DE
+  // CERTIFICADO (24/12/2026).
+  const conPoliza = await FacturaGasto.findAll({
+    where: { poliza_tipo: { [Op.ne]: null }, gasto_admin_id: { [Op.ne]: null } }, attributes: ["gasto_admin_id"], group: ["gasto_admin_id"], raw: true,
+  });
+  return { todos, seguros: todos.filter(esRubroDeSeguro), caucion: todos.filter(esRubroDeCaucion), lotes: new Set(conPoliza.map((f) => Number(f.gasto_admin_id))) };
 }
 
-// De qué tipo es un pago: por su rubro; si el rubro no lo dice, una aseguradora
+// Los rubros para elegir en la solapa. En caución van también los que ya tienen
+// lotes, y se cuentan los lotes de siempre: así el próximo lote propone el rubro
+// en que se vienen cargando, aunque el período que se mira esté vacío.
+async function rubrosParaElegir(tipo, rubros, pagos) {
+  const enPeriodo = (id) => pagos.filter((p) => p.rubro_flujo_id === id).length;
+  if (tipo !== "caucion" || !rubros.lotes.size) return rubros[tipo].map((r) => ({ id: r.id, nombre: r.nombre, usos: enPeriodo(r.id) }));
+  const lotes = await GastoAdministrativo.findAll({ where: { id: { [Op.in]: [...rubros.lotes] } }, attributes: ["rubro_flujo_id"], raw: true });
+  const deLotes = (id) => lotes.filter((g) => Number(g.rubro_flujo_id) === id).length;
+  const propios = new Set(rubros.caucion.map((r) => r.id));
+  return rubros.todos.filter((r) => propios.has(r.id) || deLotes(r.id) > 0)
+    .map((r) => ({ id: r.id, nombre: r.nombre, usos: lotes.length ? deLotes(r.id) : enPeriodo(r.id) }));
+}
+
+// De qué tipo es un pago: un lote de pólizas es caución; si no, por su rubro; si el rubro no lo dice, una aseguradora
 // de caución es caución, y un pago marcado para repartir es un seguro. null: ninguno.
 function tipoDe(g, rubros) {
   const id = g.rubro_flujo_id;
+  if (rubros.lotes.has(g.id)) return "caucion";
   if (rubros.caucion.some((r) => r.id === id)) return "caucion";
   if (rubros.seguros.some((r) => r.id === id)) return "seguros";
   if (esAseguradoraDeCaucion(g.proveedor)) return "caucion";
@@ -246,6 +266,7 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       [Op.or]: [
         { reparto_pendiente: true },
         { proveedor: { [Op.like]: "%cauci%" } },
+        ...(rubros.lotes.size ? [{ id: { [Op.in]: [...rubros.lotes] } }] : []),
         ...(ids.length ? [{ rubro_flujo_id: { [Op.in]: ids } }] : []),
       ],
     };
@@ -287,7 +308,7 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     res.json({
       ...caucion,
       tipo,
-      rubros: rubros[tipo].map((r) => ({ id: r.id, nombre: r.nombre, usos: pagos.filter((p) => p.rubro_flujo_id === r.id).length })),
+      rubros: await rubrosParaElegir(tipo, rubros, pagos),
       pagos,
       pendientes: pagos.filter((p) => p.reparto_pendiente).length,
       // Para las solapas: cuántos faltan repartir de cada tipo.

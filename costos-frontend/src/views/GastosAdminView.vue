@@ -936,6 +936,9 @@ const formVacio = () => ({
   // Lote de facturas de caución desde Seguros y pólizas: cada factura con su
   // póliza y su obra (también lo prende un rubro de caución).
   caucion: false,
+  // Un lote ya cargado sigue siendo un lote en cualquier rubro: en Falube van
+  // en GASTOS DE CERTIFICADO, no en el rubro de caución.
+  con_polizas: false,
   // Pagado de más: la diferencia queda a favor con el proveedor.
   saldo_a_favor: false,
 });
@@ -979,11 +982,11 @@ export default {
   },
   computed: {
     // Un lote de facturas de caución: cada factura dice su póliza y su obra.
-    esCaucion() { return !!this.form.caucion || esRubroDeCaucion(this.rubroElegido); },
+    esCaucion() { return !!this.form.caucion || !!this.form.con_polizas || esRubroDeCaucion(this.rubroElegido); },
     // Un gasto que estaba en otro rubro (un seguro del personal) y se pasa a
     // póliza de caución: pide sus facturas, como un lote nuevo.
     pasaACaucion() {
-      return this.editando && this.esCaucion && !esRubroDeCaucion(this.catalogo.find((r) => r.id === Number(this.form.rubro_original)));
+      return this.editando && this.esCaucion && !this.form.con_polizas && !esRubroDeCaucion(this.catalogo.find((r) => r.id === Number(this.form.rubro_original)));
     },
     // La póliza puede ser de una obra terminada (el fondo de reparo sustituido
     // sigue facturándose hasta la recepción definitiva): todas, las activas primero.
@@ -1289,6 +1292,7 @@ export default {
     editarGasto(g) {
       this.form = {
         rubro_original: g.rubro_flujo_id || null,
+        con_polizas: (g.facturas || []).some((f) => f.poliza_tipo || f.poliza_numero),
         fecha: g.fecha, descripcion: g.descripcion, categoria: g.categoria,
         proveedor: g.proveedor || "", nro_comprobante: g.nro_comprobante || "",
         // Lo que dice el comprobante: sin lo pagado de más que quedó a favor.
