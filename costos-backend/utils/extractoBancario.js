@@ -599,6 +599,48 @@ export function renglonesQueNoCierran(movimientos, saldoInicial = null) {
   return malos;
 }
 
+// ── Un importe con el signo al revés ─────────────────────────────────────
+// El Excel del BSE de noviembre de MDF (24/12/2026) traía 24 débitos sin el signo
+// menos (los impuestos y seis renglones escritos a mano): entraron como $ 1,6 M de
+// plata que entró, y no se les proponía nada. El saldo dice la verdad: si de un
+// renglón al otro bajó justo lo que el importe dice que subió, es un débito.
+//
+// Se da vuelta SOLO lo que el saldo demuestra: el mismo importe, al centavo, con el
+// signo contrario. Un renglón que no cierra por otra cosa (falta un movimiento, un
+// importe mal escrito) queda como está y se avisa, como siempre. Y solo si la planilla
+// va del más viejo al más nuevo: al revés, cada saldo se compara con el renglón que no es.
+//
+// Devuelve las posiciones de los renglones que están al revés.
+export function signosAlReves(movimientos, saldoInicial = null) {
+  const num = (x) => (x === null || x === undefined ? null : Number(x));
+  const cent = (x) => Math.round(x * 100);
+  const cambio = (i) => {
+    const antes = i > 0 ? num(movimientos[i - 1].saldo) : num(saldoInicial);
+    const despues = num(movimientos[i].saldo);
+    return antes === null || despues === null ? null : cent(despues) - cent(antes);
+  };
+  let enOrden = 0, alReves = 0;
+  const lista = [];
+  for (let i = 0; i < movimientos.length; i++) {
+    const importe = cent(Number(movimientos[i].importe));
+    const c = cambio(i);
+    if (c !== null && Math.abs(c) === Math.abs(importe)) enOrden++;
+    if (c !== null && importe !== 0 && c === -importe) lista.push(i);
+    // La misma cuenta como si la planilla fuera del más nuevo al más viejo.
+    if (i > 0 && c !== null && Math.abs(c) === Math.abs(cent(Number(movimientos[i - 1].importe)))) alReves++;
+  }
+  return enOrden > alReves && enOrden * 2 >= movimientos.length ? lista : [];
+}
+
+export const avisoDeSignos = (cuantos) => (cuantos === 1
+  ? "Un renglón venía con el signo al revés: se corrigió con el saldo del banco."
+  : `${cuantos} renglones venían con el signo al revés: se corrigieron con el saldo del banco.`);
+
+function conSignosCorregidos(movimientos, saldoInicial = null) {
+  const lista = new Set(signosAlReves(movimientos, saldoInicial));
+  return { cuantos: lista.size, movimientos: lista.size ? movimientos.map((m, i) => (lista.has(i) ? { ...m, importe: -m.importe } : m)) : movimientos };
+}
+
 // ── Un resumen es un mes ─────────────────────────────────────────────────
 // El CSV del BSE se baja por fechas y trae a veces días de otros meses (MDF
 // bajó del 25/09 al 03/11 para conciliar octubre). Esos días no son de este
@@ -676,8 +718,10 @@ export async function parsearExtracto(buffer, mimetype, nombre = "") {
   // vuelve un resumen por banco en `varias`.
   if (esPlanilla) {
     const hojas = leerLibro(buffer).map((h) => {
-      const { validos, rechazados } = validarMovimientos(h.movimientos);
+      const { validos: leidos, rechazados } = validarMovimientos(h.movimientos);
+      const { movimientos: validos, cuantos: alReves } = conSignosCorregidos(leidos, h.saldo_inicial ?? null);
       const avisos = [];
+      if (alReves) avisos.push(avisoDeSignos(alReves));
       if (rechazados.length) avisos.push(`${rechazados.length} fila(s) se descartaron por fecha o importe inválido.`);
       if (h.sin_titulos) avisos.push(`La pestaña «${h.hoja}» no tenía títulos: las columnas se dedujeron y cierran con el saldo del banco en el ${String(h.renglones_que_cierran).replace(".", ",")} % de los renglones.`);
       return {
@@ -695,11 +739,13 @@ export async function parsearExtracto(buffer, mimetype, nombre = "") {
   const conIA = await leerConClaude(buffer, mimetype);
   if (!conIA.ok) return conIA;
 
-  const { validos, rechazados } = validarMovimientos(conIA.movimientos);
+  const { validos: leidos, rechazados } = validarMovimientos(conIA.movimientos);
+  const { movimientos: validos, cuantos: alReves } = conSignosCorregidos(leidos, conIA.saldo_inicial);
   if (validos.length === 0) {
     return { ok: false, razon: "No se encontró ningún movimiento válido en el archivo" };
   }
   const avisos = [];
+  if (alReves) avisos.push(avisoDeSignos(alReves));
   if (rechazados.length) avisos.push(`${rechazados.length} movimiento(s) se descartaron por fecha o importe inválido.`);
   const malos = renglonesQueNoCierran(validos, conIA.saldo_inicial);
   if (malos.length) {

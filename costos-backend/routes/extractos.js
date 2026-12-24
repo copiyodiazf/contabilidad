@@ -38,7 +38,7 @@ import Empleado from "../models/Empleado.js";
 import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
 import uploadExtracto from "../middlewares/uploadExtracto.js";
-import { parsearExtracto, renglonesQueNoCierran, bancoDeNombre, soloUnMes, nombreDeMes } from "../utils/extractoBancario.js";
+import { parsearExtracto, renglonesQueNoCierran, signosAlReves, avisoDeSignos, bancoDeNombre, soloUnMes, nombreDeMes } from "../utils/extractoBancario.js";
 import { revisarConIA, iaConfigurada } from "../utils/conciliacionIA.js";
 import { empresa } from "../config/empresa.js";
 import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara, esDebitoDeCheque, numerosDeCheque, detectarGastoBancario } from "../utils/conciliacion.js";
@@ -310,6 +310,8 @@ async function controlDelSaldo(extracto, movimientos) {
   return {
     saldo_inicial: inicial, creditos, debitos, saldo_final: finalBanco, saldo_calculado: calculado,
     cierra: calculado !== null && finalBanco !== null ? Math.abs(calculado - finalBanco) < 0.01 : null,
+    // Los que están con el signo al revés y todavía se pueden corregir (sin conciliar).
+    signos_al_reves: signosAlReves(movimientos, inicial).filter((i) => movimientos[i].estado !== "conciliado").length,
     renglones_que_no_cierran: noCierran.length, primero_que_no_cierra: noCierran[0] || null, continuidad,
   };
 }
@@ -1226,6 +1228,30 @@ router.post("/:id/reenganchar", authMiddleware, hasRole(["admin", "operator"]), 
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Error al pasar el enganche" });
+  }
+});
+
+// ── POST /api/extractos/:id/corregir-signos ──────────────────────────────
+// Para un resumen que se cargó antes de que la lectura lo hiciera sola: da vuelta
+// los importes que el saldo del banco demuestra que están al revés (signosAlReves).
+// Así no hay que soltar lo ya conciliado y subirlo de nuevo. Lo conciliado no se
+// toca, y no cambia ningún gasto, cheque ni pago: solo cómo se leyó el archivo.
+router.post("/:id/corregir-signos", authMiddleware, hasRole(["admin", "operator"]), async (req, res) => {
+  try {
+    const extracto = await ExtractoBancario.findByPk(req.params.id);
+    if (!extracto) return res.status(404).json({ message: "Extracto no encontrado" });
+    const corregidos = await sequelize.transaction(async (t) => {
+      const movs = await MovimientoBancario.findAll({ where: { extracto_id: extracto.id }, order: [["orden", "ASC"], ["id", "ASC"]], transaction: t, lock: t.LOCK.UPDATE });
+      const lista = signosAlReves(movs, extracto.saldo_inicial).map((i) => movs[i]).filter((m) => m.estado !== "conciliado");
+      for (const m of lista) await m.update({ importe: -Number(m.importe), analisis_ia: null }, { transaction: t });
+      if (lista.length) await extracto.update({ observaciones: [extracto.observaciones, avisoDeSignos(lista.length)].filter(Boolean).join(" ") }, { transaction: t });
+      return lista.length;
+    });
+    if (!corregidos) return res.status(409).json({ message: "No hay renglones sin conciliar con el signo al revés" });
+    res.json({ ...(await armarDetalle(extracto.id)), corregidos });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Error al corregir los signos" });
   }
 });
 

@@ -102,6 +102,9 @@
             </div>
             <div :class="['control-lectura', controlLectura.ok ? 'cl-ok' : 'cl-mal']">
               <i :class="controlLectura.ok ? 'fas fa-circle-check' : 'fas fa-triangle-exclamation'"></i> {{ controlLectura.texto }}
+              <button v-if="saldo?.signos_al_reves" class="btn-sm btn-ok" :disabled="guardando" @click="corregirSignos">
+                <i class="fas fa-plus-minus"></i> Corregir los signos
+              </button>
             </div>
             <div v-if="detalle.extracto.observaciones" class="aviso">
               <i class="fas fa-triangle-exclamation"></i> {{ detalle.extracto.observaciones }}
@@ -669,6 +672,10 @@ export default {
       const deb = movs.filter((m) => Number(m.importe) < 0).length;
       const s = this.saldo || {};
       const base = `Se leyeron ${movs.length} movimientos (${deb} débitos y ${movs.length - deb} créditos).`;
+      if (s.signos_al_reves) {
+        const uno = s.signos_al_reves === 1;
+        return { ok: false, texto: `${base} ${s.signos_al_reves} ${uno ? "renglón está" : "renglones están"} con el signo al revés: el archivo ${uno ? "lo" : "los"} trae como si fuera plata para el otro lado, y el saldo del banco muestra lo contrario.` };
+      }
       if (s.renglones_que_no_cierran) return { ok: false, texto: `${base} ${s.renglones_que_no_cierran} renglón(es) no cierran con el saldo del banco: al archivo le falta algún movimiento o tiene uno de más (el primero, el ${(s.primero_que_no_cierra?.fecha || "").split("-").reverse().join("/")}).` };
       if (s.cierra === false) return { ok: false, texto: `${base} El saldo calculado no llega al que dice el banco: revisá que el archivo tenga el mes entero.` };
       const empalme = s.continuidad?.coincide === true ? " Empalma con el resumen anterior." : "";
@@ -943,6 +950,17 @@ export default {
     yaCargadoDe(x, m) { return (x.ya_cargados || []).find((y) => y.movimiento_ids.includes(m.id))?.etiqueta || ""; },
     // Pasa el enganche de lo que se borró a lo que lo reemplaza (el mismo cheque
     // cargado de nuevo, el mismo gasto). No toca el cheque ni el pago.
+    async corregirSignos() {
+      this.guardando = true;
+      try {
+        const r = await api.post(`/extractos/${this.detalle.extracto.id}/corregir-signos`);
+        this.detalle = r.data;
+        this.hoja = null;
+        this.toast.success(`Listo: ${r.data.corregidos} renglón(es) corregidos con el saldo del banco`);
+      } catch (err) {
+        this.toast.error(err.response?.data?.message || "No se pudieron corregir los signos");
+      } finally { this.guardando = false; }
+    },
     async reenganchar(m, d) {
       this.guardando = true;
       try {
