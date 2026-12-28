@@ -344,6 +344,8 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
   try {
     const { fecha_desde, fecha_hasta, periodo, categoria, proveedor, nro_comprobante } = req.query;
     const where = {};
+    // Por su número, el que muestran los listados (28/12/2026).
+    if (req.query.id !== undefined) where.id = Number(req.query.id) || 0;
     if (periodo) where.periodo = periodo;
     if (categoria) where.categoria = categoria;
     // Por rubro: también el gasto que tiene una factura de la oficina con ese rubro.

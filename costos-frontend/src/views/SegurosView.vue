@@ -272,7 +272,7 @@
             </thead>
             <tbody>
               <tr v-for="p in pagos" :key="p.id">
-                <td>{{ formatFecha(p.fecha) }}</td>
+                <td>{{ formatFecha(p.fecha) }}<small class="seg-desc">{{ numeroGasto('admin', p.id) }}</small></td>
                 <td><strong>{{ p.proveedor || '—' }}</strong><small class="seg-desc">{{ p.descripcion }}</small></td>
                 <td>{{ p.rubro || '—' }}<small v-if="p.periodo" class="seg-desc">{{ p.periodo }}</small></td>
                 <td class="num">${{ fmt(p.monto) }}</td>
@@ -369,6 +369,7 @@ import api from "../config/axios.Config.js";
 import { useToast } from "vue-toastification";
 import { useAuthStore } from "../stores/authStore.js";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
+import { numeroGasto } from "../utils/numeroGasto.js";
 import { TIPOS_POLIZA } from "../utils/polizas.js";
 import { repartirPorPersonas } from "../utils/repartoPersonas.js";
 
@@ -526,7 +527,7 @@ export default {
     cambiosNomina() { return this.pagosDelMes.filter((p) => huella(this.nomina[p.id]) !== huella(personasGuardadas(p))); },
   },
   methods: {
-    formatFecha,
+    formatFecha, numeroGasto,
     fmt(v) { return Number(v || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
     async cargar() {
       this.cargando = true;

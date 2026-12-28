@@ -17,6 +17,10 @@
     <div class="card" style="margin-bottom:14px;">
       <div class="filtros">
         <div class="form-group">
+          <label>N° de gasto</label>
+          <input type="text" v-model="filtros.numero" placeholder="513" title="Busca ese gasto sin mirar los demás filtros" @keyup.enter="cargar" />
+        </div>
+        <div class="form-group">
           <label>Destino</label>
           <select v-model="filtros.destino">
             <option value="">Todos</option>
@@ -84,7 +88,7 @@
     <!-- Listado -->
     <div class="card">
       <div v-if="cargando" class="vacio">Cargando...</div>
-      <div v-else-if="!filas.length" class="vacio">No hay gastos con esos filtros.</div>
+      <div v-else-if="!filas.length" class="vacio">{{ buscado && !cat.todos ? `No hay un gasto con ese número en ${cat.texto}. Buscalo en Gastos → Buscar y sumar gastos.` : buscado ? "No hay un gasto con ese número." : "No hay gastos con esos filtros." }}</div>
       <template v-else>
         <p v-if="segunCaja" class="nota-caja">
           Con fechas, cada gasto aparece en la fecha en que salió la plata, como en el flujo de caja:
@@ -95,12 +99,13 @@
           <table>
             <thead>
               <tr>
-                <th>Fecha</th><th>Destino</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ columnaProveedor }}</th>
+                <th>N° gasto</th><th>Fecha</th><th>Destino</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ columnaProveedor }}</th>
                 <th>N° factura</th><th>Forma de pago</th><th class="num">Monto</th><th>Pago</th><th>Acciones</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="f in filas" :key="f.clave">
+                <td class="num-gasto">{{ numeroGasto(f.origen, f.id) }}</td>
                 <td>{{ formatFecha(f.fecha) }}</td>
                 <td><span :class="['destino', f.origen === 'admin' ? 'd-admin' : 'd-obra']">{{ f.destino }}</span></td>
                 <td>{{ f.detalle || '—' }}</td>
@@ -235,6 +240,7 @@ import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina, formatFecha } from "../utils/fechas.js";
 import { comprobanteHref, iconoComprobante, labelTipo as labelTipoComprobante } from "../utils/comprobantes.js";
+import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
 import { FORMAS_PAGO, labelPago } from "../utils/formasPago.js";
 import { textoCompartido } from "../utils/chequeCompartido.js";
 import { categoriaPorId, CATEGORIAS_GASTO, LABEL_CATEGORIA_ADMIN, LABEL_SUBTIPO, estadoObra, gastoCentralEsDe, DESTINO_CENTRAL } from "../utils/categoriasGasto.js";
@@ -251,7 +257,7 @@ import RegistrarPago from "../components/RegistrarPago.vue";
 import { cargarCatalogo } from "../utils/catalogoGastos.js";
 import { textoPeriodoSueldo } from "../components/PeriodoSueldo.vue";
 
-const filtrosVacios = () => ({ destino: "", desde: "", hasta: "", proveedor: "", comprobante: "", formaPago: "", rubros: [], conceptos: [] });
+const filtrosVacios = () => ({ numero: "", destino: "", desde: "", hasta: "", proveedor: "", comprobante: "", formaPago: "", rubros: [], conceptos: [] });
 
 export default {
   name: "GastosCategoriaView",
@@ -277,6 +283,8 @@ export default {
       pagandoTipo: "gasto",
       // Con fechas, la lista sigue al flujo de caja: una fila por pago.
       segunCaja: false,
+      // Se buscó por número: los demás filtros no cuentan.
+      buscado: false,
     };
   },
   computed: {
@@ -361,7 +369,7 @@ export default {
         ? f.raw.pagos_en_rango.map((p) => ({ ...f, fecha: p.fecha, monto: p.importe, pagoEnRango: p, clave: `${f.origen}-${f.id}-${p.pago_id}` }))
         : [{ ...f, clave: `${f.origen}-${f.id}` }];
       return [...deObra, ...deOficina]
-        .filter((f) => this.pasaRubroYConcepto(f.raw))
+        .filter((f) => this.buscado || this.pasaRubroYConcepto(f.raw))
         .flatMap(abrir)
         .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || b.id - a.id);
     },
@@ -390,6 +398,7 @@ export default {
     },
   },
   methods: {
+    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;
@@ -429,12 +438,17 @@ export default {
     async cargar() {
       if (!this.cat) return;
       this.cargando = true;
-      const f = this.filtros;
+      const numero = leerNumeroGasto(this.filtros.numero);
+      this.buscado = !!numero;
+      // Por número se busca ese gasto y nada más: con las fechas puestas, uno
+      // sin pagar o pagado otro mes no aparecería.
+      const f = numero ? filtrosVacios() : this.filtros;
       this.segunCaja = !!(f.desde || f.hasta);
       try {
         // De obra: si el filtro no pide solo casa central.
-        if (f.destino !== "admin") {
+        if (f.destino !== "admin" && numero?.origen !== "admin") {
           const params = this.cat.tipoObra ? { tipo: this.cat.tipoObra } : {};
+          if (numero) params.id = numero.id;
           if (f.destino) params.obra_id = f.destino;
           if (f.desde) params.fecha_desde = f.desde;
           if (f.hasta) params.fecha_hasta = f.hasta;
@@ -448,8 +462,9 @@ export default {
           this.gastosObra = [];
         }
         // De casa central: si no se filtró una obra.
-        if (!f.destino || f.destino === "admin") {
+        if ((!f.destino || f.destino === "admin") && numero?.origen !== "obra") {
           const params = {};
+          if (numero) params.id = numero.id;
           if (f.desde) params.fecha_desde = f.desde;
           if (f.hasta) params.fecha_hasta = f.hasta;
           if (f.desde || f.hasta) params.segun = "caja";
@@ -552,6 +567,7 @@ export default {
 .composicion { display: block; font-size: 0.74rem; color: #b91c1c; font-weight: 600; }
 .ayuda { margin: 4px 0 0; font-size: 0.85rem; color: var(--color-text-muted); }
 .nota-cat { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--color-accent-dim); font-size: 0.85rem; }
+.num-gasto { white-space: nowrap; font-weight: 700; }
 .filtros { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
 .filtros .form-group { margin: 0; flex: 1; min-width: 140px; }
 .botones { display: flex; gap: 8px; }

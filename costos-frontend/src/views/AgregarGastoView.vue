@@ -2,7 +2,7 @@
   <div>
     <div class="card">
       <div class="card-title">
-        {{ esEdicion ? '✏️ Editar Gasto' : '➕ Registrar Gasto' }}
+        {{ esEdicion ? `✏️ Editar Gasto · ${numeroGasto('obra', gastoId)}` : '➕ Registrar Gasto' }}
       </div>
 
       <form @submit.prevent="guardar" enctype="multipart/form-data">
@@ -686,6 +686,7 @@ import { medioDeParte, ponerMedio, cajasDePartes, textoCaja } from "../utils/pag
 import api from "../config/axios.Config.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina } from "../utils/fechas.js";
+import { numeroGasto } from "../utils/numeroGasto.js";
 import { agregarComprobantesAFormData } from "../utils/comprobantes.js";
 import ComprobantesInput from "../components/ComprobantesInput.vue";
 import PeriodoSueldo from "../components/PeriodoSueldo.vue";
@@ -1406,6 +1407,7 @@ export default {
       return fd;
     },
 
+    numeroGasto,
     async enviar(permitirDuplicado = false) {
       const fd = this.construirFormData(permitirDuplicado);
       const headers = { "Content-Type": "multipart/form-data" };
@@ -1413,8 +1415,8 @@ export default {
         await api.put(`/gastos/${this.gastoId}`, fd, { headers });
         this.toast.success("Gasto actualizado");
       } else {
-        await api.post("/gastos", fd, { headers });
-        this.toast.success("Gasto registrado");
+        const { data } = await api.post("/gastos", fd, { headers });
+        this.toast.success(`Gasto registrado: ${numeroGasto("obra", data.id)}`);
       }
     },
 

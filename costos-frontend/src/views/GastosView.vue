@@ -33,6 +33,10 @@
     <!-- Filtros -->
     <div class="card" style="margin-bottom:14px;">
       <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+        <div class="form-group" style="margin:0; flex:1; min-width:110px;">
+          <label>N° de gasto</label>
+          <input type="text" v-model="filtroNumero" placeholder="513" title="Busca ese gasto sin mirar los demás filtros" @keyup.enter="cargarGastos" />
+        </div>
         <div class="form-group" style="margin:0; flex:1; min-width:130px;">
           <label>Desde</label>
           <input type="date" v-model="filtroDesde" />
@@ -91,11 +95,12 @@
         <table>
           <thead>
             <tr>
-              <th>Tipo</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ gastosHoy.some((g) => esPersonalGasto(g)) ? 'Proveedor / Empleado' : 'Proveedor' }}</th><th>N° Comprobante</th><th>Forma de pago</th><th>Monto</th><th>Acciones</th>
+              <th>N° gasto</th><th>Tipo</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ gastosHoy.some((g) => esPersonalGasto(g)) ? 'Proveedor / Empleado' : 'Proveedor' }}</th><th>N° Comprobante</th><th>Forma de pago</th><th>Monto</th><th>Acciones</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="g in gastosHoy" :key="g.id">
+              <td class="num-gasto">{{ numeroGasto('obra', g.id) }}</td>
               <td><span :class="['badge', `badge-${g.tipo}`]">{{ labelTipo(g.tipo) }}</span></td>
               <td>{{ rubroTexto(g) }}</td>
               <td>{{ g.descripcion }}</td>
@@ -128,11 +133,12 @@
             <table>
               <thead>
                 <tr>
-                  <th>Fecha</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ columnaProveedor(tipo.key) }}</th><th>N° Comprobante</th><th>Forma pago</th><th>Monto</th><th>Pago</th><th>Acciones</th>
+                  <th>N° gasto</th><th>Fecha</th><th>Rubro / concepto</th><th>Descripción</th><th>{{ columnaProveedor(tipo.key) }}</th><th>N° Comprobante</th><th>Forma pago</th><th>Monto</th><th>Pago</th><th>Acciones</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="(g, i) in gastosPorTipo(tipo.key)" :key="`${g.id}-${i}`" :class="{ anulado: g._anulado }">
+                  <td class="num-gasto">{{ numeroGasto('obra', g.id) }}</td>
                   <td>{{ formatFecha(g._fecha_display) }}</td>
                   <td>{{ rubroTexto(g) }}</td>
                   <td>
@@ -284,6 +290,7 @@ import api from "../config/axios.Config.js";
 import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina, formatFecha } from "../utils/fechas.js";
+import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
 // labelTipo ya existe acá para el tipo de gasto: el de comprobantes va aparte.
 import { comprobanteHref, iconoComprobante, labelTipo as labelTipoComprobante } from "../utils/comprobantes.js";
 import RegistrarPago from "../components/RegistrarPago.vue";
@@ -304,6 +311,7 @@ export default {
       obra: null,
       gastos: [],
       gastosHoy: [],
+      filtroNumero: "",
       filtroDesde: "",
       filtroHasta: "",
       filtroTipo: "",
@@ -337,8 +345,10 @@ export default {
     // Con filtro de fechas activo, solo cuenta los cheques que vencen DENTRO del rango,
     // así el total de un período no arrastra cheques que vencen en otros meses (devengamiento correcto).
     gastosExpandidos() {
-      const desde = this.filtroDesde || null;
-      const hasta = this.filtroHasta || null;
+      // Buscando por número se ve el gasto entero, sin recortarlo por fecha.
+      const porNumero = !!leerNumeroGasto(this.filtroNumero);
+      const desde = (!porNumero && this.filtroDesde) || null;
+      const hasta = (!porNumero && this.filtroHasta) || null;
       const hayFiltro = !!(desde || hasta);
       const enRango = (f) => (!desde || f >= desde) && (!hasta || f <= hasta);
       const rows = [];
@@ -379,6 +389,7 @@ export default {
     },
   },
   methods: {
+    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;
@@ -434,6 +445,7 @@ export default {
     gastosPorTipo(tipo) { return this.gastosExpandidos.filter((g) => g.tipo === tipo); },
     totalPorTipo(tipo) { return this.gastosPorTipo(tipo).reduce((s, g) => s + Number(g._monto_display), 0); },
     limpiarFiltros() {
+      this.filtroNumero = "";
       this.filtroDesde = ""; this.filtroHasta = ""; this.filtroTipo = "";
       this.filtroProveedor = ""; this.filtroComprobante = ""; this.filtroFormaPago = "";
       this.cargarGastos();
@@ -444,6 +456,13 @@ export default {
     async cargarGastos() {
       try {
         const params = { obra_id: this.obraId };
+        // Por número se busca ese gasto y nada más: con las fechas puestas no aparecería.
+        const numero = leerNumeroGasto(this.filtroNumero);
+        if (numero) {
+          const { data } = numero.origen === "admin" ? { data: [] } : await api.get("/gastos", { params: { ...params, id: numero.id } });
+          this.gastos = data;
+          return;
+        }
         if (this.filtroDesde) params.fecha_desde = this.filtroDesde;
         if (this.filtroHasta) params.fecha_hasta = this.filtroHasta;
         if (this.filtroTipo) params.tipo = this.filtroTipo;
@@ -505,6 +524,7 @@ export default {
 .composicion { display: block; font-size: 0.74rem; color: #b91c1c; font-weight: 600; }
 /* Un cheque anulado sigue a la vista, pero se lee como lo que es: no cuenta. */
 tr.anulado td { opacity: 0.55; }
+.num-gasto { white-space: nowrap; font-weight: 700; }
 .sub { font-size: 0.78rem; color: var(--color-text-muted); }
 tr.anulado td:last-child { opacity: 1; }
 .marca-anulado { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.04em; background: rgba(90,96,128,0.15); color: var(--color-text-muted); padding: 1px 6px; border-radius: 8px; margin-left: 6px; }

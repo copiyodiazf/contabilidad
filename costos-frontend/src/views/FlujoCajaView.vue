@@ -48,9 +48,10 @@
         <details v-if="informe.gastos_sin_pago?.length" class="sin-pago" open>
           <summary>Cuáles son ({{ informe.gastos_sin_pago.length }})</summary>
           <table>
-            <thead><tr><th>Fecha</th><th>Gasto</th><th>Dónde</th><th class="num">Importe</th><th>Qué falta</th><th></th></tr></thead>
+            <thead><tr><th>N° gasto</th><th>Fecha</th><th>Gasto</th><th>Dónde</th><th class="num">Importe</th><th>Qué falta</th><th></th></tr></thead>
             <tbody>
               <tr v-for="g in informe.gastos_sin_pago" :key="g.origen + g.id">
+                <td style="white-space:nowrap;">{{ numeroGasto(g.origen, g.id) }}</td>
                 <td>{{ g.fecha.split('-').reverse().join('/') }}</td>
                 <td>{{ g.descripcion }}<template v-if="g.proveedor"> · {{ g.proveedor }}</template></td>
                 <td>{{ g.obra || '—' }}</td>
@@ -525,6 +526,7 @@ import { useAuthStore } from "../stores/authStore.js";
 import { empresa } from "../config/empresa.js";
 import { useToast } from "vue-toastification";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
+import { numeroGasto } from "../utils/numeroGasto.js";
 import DonaInteractiva from "../components/DonaInteractiva.vue";
 import InformeFlujoImpreso from "../components/InformeFlujoImpreso.vue";
 import DetalleNiveles from "../components/DetalleNiveles.vue";
@@ -908,7 +910,7 @@ export default {
       this._resalte = setTimeout(() => { this.resaltada = null; }, 1600);
     },
 
-    formatFecha,
+    formatFecha, numeroGasto,
     fmt(v) { return Number(v || 0).toLocaleString("es-AR", { minimumFractionDigits: 2 }); },
     labelNat(n) { return { gasto: "Gasto", movimiento: "Movimiento de fondos", inversion: "Inversión", a_cuenta: "A cuenta de impuestos" }[n] || n; },
     pctGasto(v) {

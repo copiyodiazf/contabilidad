@@ -199,7 +199,7 @@ async function conSaldos(gastos) {
 }
 
 // GET /api/gastos?obra_id=&tipo=&fecha_desde=&fecha_hasta=&fecha=
-//                &proveedor=&nro_comprobante=&forma_pago=
+//                &proveedor=&nro_comprobante=&forma_pago=&id=
 router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
   try {
     const { obra_id, tipo, fecha_desde, fecha_hasta, fecha,
@@ -214,6 +214,8 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     if (proveedor) baseWhere.proveedor = like(proveedor);
     if (nro_comprobante) baseWhere.nro_comprobante = like(nro_comprobante);
     if (forma_pago) baseWhere.forma_pago = forma_pago;
+    // Por su número, el que muestran los listados (28/12/2026).
+    if (req.query.id !== undefined) baseWhere.id = Number(req.query.id) || 0;
     if (req.query.rubro_flujo_id) baseWhere.rubro_flujo_id = Number(req.query.rubro_flujo_id);
     if (req.query.concepto_id) baseWhere.concepto_id = Number(req.query.concepto_id);
     if (req.query.bien_uso_id) baseWhere.bien_uso_id = Number(req.query.bien_uso_id);

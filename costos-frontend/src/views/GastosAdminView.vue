@@ -12,6 +12,10 @@
     <!-- Filtros -->
     <div class="card" style="margin-bottom:14px;">
       <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+        <div class="form-group" style="margin:0; flex:1; min-width:110px;">
+          <label>N° de gasto</label>
+          <input type="text" v-model="filtroNumero" placeholder="513" title="Busca ese gasto sin mirar los demás filtros" @keyup.enter="cargarGastos" />
+        </div>
         <div class="form-group" style="margin:0; flex:1; min-width:130px;">
           <label>Desde</label>
           <input type="date" v-model="filtroDesde" />
@@ -69,10 +73,11 @@
         <div class="table-wrapper">
           <table>
             <thead>
-              <tr><th>Fecha</th><th>Descripción</th><th>{{ columnaProveedor }}</th><th>N° Comprobante</th><th>Rubro / concepto</th><th>Período</th><th>Forma pago</th><th>Monto</th><th>Pago</th><th>Acciones</th></tr>
+              <tr><th>N° gasto</th><th>Fecha</th><th>Descripción</th><th>{{ columnaProveedor }}</th><th>N° Comprobante</th><th>Rubro / concepto</th><th>Período</th><th>Forma pago</th><th>Monto</th><th>Pago</th><th>Acciones</th></tr>
             </thead>
             <tbody>
               <tr v-for="g in gastos" :key="g.id">
+                <td class="num-gasto">{{ numeroGasto('admin', g.id) }}</td>
                 <td>{{ formatFecha(g.fecha) }}</td>
                 <td>{{ g.descripcion }}</td>
                 <td>{{ g.proveedor || '—' }}<span v-if="g.categoria === 'sueldo' && g.cuit" class="sub" style="display:block;">CUIT {{ g.cuit }}</span></td>
@@ -130,7 +135,7 @@
       <div class="modal-box">
         <div class="modal-header">
           <h3 v-if="form.caucion && !editando">Lote de facturas de pólizas de caución</h3>
-          <h3 v-else>{{ editando ? 'Editar' : (form.reparto_pendiente ? 'Pago de seguro' : 'Nuevo') }} {{ form.reparto_pendiente && !editando ? '' : 'gasto de casa central' }}</h3>
+          <h3 v-else>{{ editando ? 'Editar' : (form.reparto_pendiente ? 'Pago de seguro' : 'Nuevo') }} {{ form.reparto_pendiente && !editando ? '' : 'gasto de casa central' }}<template v-if="editando"> · {{ numeroGasto('admin', form._id) }}</template></h3>
           <button @click="cerrarModal" class="modal-close">✕</button>
         </div>
         <div style="padding:20px; display:flex; flex-direction:column; gap:14px;">
@@ -898,6 +903,7 @@ import api from "../config/axios.Config.js";
 import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina } from "../utils/fechas.js";
+import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
 import { agregarComprobantesAFormData, comprobanteHref, iconoComprobante, labelTipo } from "../utils/comprobantes.js";
 import ComprobantesInput from "../components/ComprobantesInput.vue";
 import RegistrarPago from "../components/RegistrarPago.vue";
@@ -962,7 +968,7 @@ export default {
       proveedores: [],
       bancos: [],
       gastos: [],
-      filtroDesde: "", filtroHasta: "", filtroPeriodo: "",
+      filtroNumero: "", filtroDesde: "", filtroHasta: "", filtroPeriodo: "",
       filtroProveedor: "", filtroComprobante: "", filtroCategoria: "",
       modalAgregar: false, editando: false, loading: false, detalleFactura: null,
       pagando: null,
@@ -1236,6 +1242,7 @@ export default {
     modalAgregar(v) { if (v && this.esCaucion) this.prepararCaucion(); },
   },
   methods: {
+    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;
@@ -1270,6 +1277,7 @@ export default {
     pagaConCheques,
     aplicarCuenta,
     limpiar() {
+      this.filtroNumero = "";
       this.filtroDesde = ""; this.filtroHasta = ""; this.filtroPeriodo = "";
       this.filtroProveedor = ""; this.filtroComprobante = ""; this.filtroCategoria = "";
       this.cargarGastos();
@@ -1650,6 +1658,13 @@ export default {
     async cargarGastos() {
       try {
         const params = {};
+        // Por número se busca ese gasto y nada más: con las fechas puestas no aparecería.
+        const numero = leerNumeroGasto(this.filtroNumero);
+        if (numero) {
+          const { data } = numero.origen === "obra" ? { data: [] } : await api.get("/gastos-admin", { params: { id: numero.id } });
+          this.gastos = data;
+          return;
+        }
         if (this.filtroDesde) params.fecha_desde = this.filtroDesde;
         if (this.filtroHasta) params.fecha_hasta = this.filtroHasta;
         if (this.filtroPeriodo) params.periodo = this.filtroPeriodo;
@@ -1734,7 +1749,7 @@ export default {
         return data;
       }
       const { data } = await api.post("/gastos-admin", fd, { headers });
-      this.toast.success("Gasto registrado");
+      this.toast.success(`Gasto registrado: ${numeroGasto("admin", data.id)}`);
       return data;
     },
 
@@ -1913,6 +1928,7 @@ export default {
 .pago-aparte { margin: 6px 0 0; font-size: 0.8rem; color: #1e3a5f; }
 .ya-pagado-nota { margin: 12px 0 0; font-size: 0.8rem; color: var(--color-text-muted); }
 
+.num-gasto { white-space: nowrap; font-weight: 700; }
 .sub { font-size: 0.78rem; color: var(--color-text-muted); }
 .factura-row {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end;
