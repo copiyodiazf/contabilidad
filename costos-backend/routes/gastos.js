@@ -884,16 +884,23 @@ router.put(
         await gasto.update(datos, { transaction: t });
 
         // Las facturas mandan: el gasto queda con la suma y el IVA de ellas.
+        // La lista vacía, que la pantalla manda siempre, no es una suma de $ 0:
+        // el gasto quedaba en cero hasta casi el final de la corrección, y con
+        // eso no se podía editar uno pagado desde la caja de un socio (UOCRA,
+        // Obra 515 de MDF), por un socio o por otra empresa, y a un sueldo
+        // propio se le borraba el pago sin avisar (28/12/2026).
+        let sacaronFacturas = false;
         if (vieneFacturas) {
-          const resumen = filasFactura
-            ? await sincronizarFacturas({ filas: filasFactura, duenio: { gasto_id: gasto.id }, transaction: t })
-            : null;
-          if (!resumen) {
-            // Se quitaron todas: el gasto vuelve a valer lo que digan el monto
-            // o sus cheques, y se queda sin comprobantes cargados.
-            await FacturaGasto.destroy({ where: { gasto_id: gasto.id }, transaction: t });
-          } else {
+          const tenia = await FacturaGasto.count({ where: { gasto_id: gasto.id }, transaction: t });
+          const resumen = await sincronizarFacturas({ filas: filasFactura, duenio: { gasto_id: gasto.id }, transaction: t });
+          if (filasFactura.length) {
             await gasto.update(resumen, { transaction: t });
+          } else if (tenia) {
+            // Se quitaron todas: se van el número y el IVA que salían de ellas,
+            // y el gasto vuelve a valer lo que digan el monto o sus cheques.
+            sacaronFacturas = true;
+            const { monto_total: _suma, ...sinFacturas } = resumen;
+            await gasto.update(sinFacturas, { transaction: t });
           }
         }
 
@@ -967,17 +974,6 @@ router.put(
           await gasto.update({ monto_contado: monto || null, medio_contado: monto ? medio : null }, { transaction: t });
         }
 
-        // Recién acá el total es el definitivo (en un echeq lo acaban de
-        // recalcular los cheques), así que recién acá se puede comparar.
-        // Con facturas cargadas el IVA sale de ellas, no de los campos del gasto.
-        const cambioIva =
-          !filasFactura && (
-            tipoParaIva !== ivaAntes.tipo ||
-            r2Iva(gasto.monto_total) !== ivaAntes.total ||
-            noGravadoParaIva !== ivaAntes.noGravado ||
-            (discriminaIva(tipoParaIva) && alicuotaParaIva !== ivaAntes.alicuota));
-        if (cambioIva) await aplicarIva(gasto, tipoParaIva, alicuotaParaIva, t, noGravadoParaIva);
-
         await sincronizarDeudasDeCheques({
           duenio: { gasto_id: gasto.id }, fecha: gasto.fecha, descripcion: gasto.descripcion,
           usuarioId: req.user?.id ?? null, transaction: t,
@@ -1025,6 +1021,16 @@ router.put(
               base, acepta: aceptaSaldoAFavor, transaction: t });
           }
         }
+        // Recién acá el total es el definitivo (lo recalcularon los
+        // cheques, o se le sumó lo que quedó a favor), así que recién acá se puede comparar.
+        // Con facturas cargadas el IVA sale de ellas, no de los campos del gasto.
+        const cambioIva =
+          !filasFactura?.length && !sacaronFacturas && (
+            tipoParaIva !== ivaAntes.tipo ||
+            r2Iva(gasto.monto_total) !== ivaAntes.total ||
+            noGravadoParaIva !== ivaAntes.noGravado ||
+            (discriminaIva(tipoParaIva) && alicuotaParaIva !== ivaAntes.alicuota));
+        if (cambioIva) await aplicarIva(gasto, tipoParaIva, alicuotaParaIva, t, noGravadoParaIva);
         // El saldo a favor necesita con quién, y no puede quedar en menos de lo
         // que ya se usó (con el proveedor de antes y con el de ahora).
         if (Number(gasto.saldo_a_favor) > 0 && !claveProveedor(gasto)) {
