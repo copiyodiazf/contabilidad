@@ -526,7 +526,7 @@ import { useAuthStore } from "../stores/authStore.js";
 import { empresa } from "../config/empresa.js";
 import { useToast } from "vue-toastification";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
-import { numeroGasto } from "../utils/numeroGasto.js";
+import { numeroGasto, detalleDePago } from "../utils/numeroGasto.js";
 import DonaInteractiva from "../components/DonaInteractiva.vue";
 import InformeFlujoImpreso from "../components/InformeFlujoImpreso.vue";
 import DetalleNiveles from "../components/DetalleNiveles.vue";
@@ -695,7 +695,7 @@ export default {
     // obra → rubro → cada pago. El resto: rubro → cada pago.
     detalleVista() {
       const v = this.vistaActiva;
-      const textoPago = (p) => [this.fechaCorta(p.fecha), p.proveedor, p.detalle && p.detalle !== p.proveedor ? p.detalle : null].filter(Boolean).join(" · ");
+      const textoPago = (p) => [this.fechaCorta(p.fecha), p.proveedor, detalleDePago(p)].filter(Boolean).join(" · ");
       const color = (p) => (p.naturaleza === "gasto" ? this.colorCategoria(p.categoria) : (COLOR_NO_COSTO[p.naturaleza] || "#8a8fa8"));
       if (v === "obra") {
         const porObra = new Map();

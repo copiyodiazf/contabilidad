@@ -1,6 +1,7 @@
 // Los pagos de un rango de fechas, por gasto, con el mismo criterio que el flujo
 // de caja (utils/flujoCajaLineas.js): confirmados, con lo que pagó otra empresa
-// por nosotros desde marzo de 2026 (su deuda está en Deudas y créditos), sin lo que pagó un socio y
+// por nosotros desde marzo de 2026 (su deuda está en Deudas y créditos), sin lo que pagó un socio
+// (salvo lo de una rendición de caja, cuando la empresa se la paga) y
 // sin lo pagado con el saldo a favor del proveedor (esa plata ya salió con la
 // factura que se pagó de más).
 //
@@ -14,9 +15,26 @@ import { Op } from "sequelize";
 import Pago from "../models/Pago.js";
 import PagoImputacion from "../models/PagoImputacion.js";
 import Cheque from "../models/Cheque.js";
+import MovimientoSocio, { EN_ESPECIE } from "../models/MovimientoSocio.js";
+import { aperturaDeReintegros, repartirEnGastos } from "./rendiciones.js";
 import { PAGADO_POR_OTRA_EMPRESA_DESDE, deudasDePagosDeTerceros } from "./flujoCajaLineas.js";
 
 const r2 = (n) => Math.round(Number(n) * 100) / 100;
+
+// Los pagos de rendiciones de caja del rango: la transferencia en su fecha, el
+// cheque cuando se debitó. Los mismos que abre el flujo (flujoCajaLineas.js).
+async function pagosDeRendiciones(fecha) {
+  const porTransferencia = await MovimientoSocio.findAll({
+    where: { tipo: "reintegro", rendicion_id: { [Op.ne]: null }, forma: { [Op.notIn]: ["cheque", "echeq", EN_ESPECIE] }, fecha },
+  });
+  const cheques = await Cheque.findAll({
+    where: { movimiento_socio_id: { [Op.ne]: null }, estado: "pagado", fecha_pago: fecha },
+    include: [{ model: MovimientoSocio, as: "movimientoSocio", required: true, where: { tipo: "reintegro", rendicion_id: { [Op.ne]: null } } }],
+  });
+  const pagos = new Map(porTransferencia.map((m) => [m.id, { mov: m, fecha: m.fecha, cheque: null }]));
+  for (const c of cheques) if (!pagos.has(c.movimientoSocio.id)) pagos.set(c.movimientoSocio.id, { mov: c.movimientoSocio, fecha: c.fecha_pago, cheque: c.numero });
+  return [...pagos.values()];
+}
 
 /**
  * Map id del gasto → pagos de ese gasto en el rango:
@@ -63,6 +81,32 @@ export async function pagosEnRangoPorGasto(campo, { desde, hasta }) {
         medio: p.medio,
         cheque_numero: p.cheque?.numero || null,
         pagado_por: empresaDe.get(p.id) || null,
+      });
+    }
+  }
+
+  // Los gastos de una rendición de caja los pagó el socio: salen de la caja
+  // cuando la empresa le paga la rendición, y ahí el flujo los pone en su rubro.
+  // Acá faltaban: en noviembre de Falube los GASTOS OPERATIVOS de la rendición
+  // 39 estaban en el flujo y no en Gastos por categoría (28/12/2026). La de una
+  // rendición sin pagar no sale en ninguno de los dos.
+  const deRendicion = await pagosDeRendiciones(fecha);
+  const apertura = await aperturaDeReintegros(deRendicion.map((x) => x.mov));
+  for (const { mov, fecha: dia, cheque } of deRendicion) {
+    const a = apertura.get(mov.id);
+    if (!a) continue;
+    for (const x of repartirEnGastos(a.a_gastos, a.gastos)) {
+      const id = x[campo];
+      if (!id || !x.parte) continue;
+      if (!porGasto.has(id)) porGasto.set(id, []);
+      porGasto.get(id).push({
+        pago_id: `rendicion-${mov.id}`,
+        fecha: String(dia).slice(0, 10),
+        importe: x.parte,
+        medio: mov.forma,
+        cheque_numero: cheque,
+        pagado_por: null,
+        rendicion: a.rendicion.numero,
       });
     }
   }

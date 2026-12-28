@@ -77,7 +77,7 @@ const includeClasificacion = [
 ];
 import upload from "../middlewares/upload.js";
 import GastoObra from "../models/GastoObra.js";
-import { validarRepartoAdmin, sincronizarRepartoAdmin, sincronizarRetirosDelReparto, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, responderSiReparto, esAjena } from "../utils/repartoGasto.js";
+import { partesPorRubro, validarRepartoAdmin, sincronizarRepartoAdmin, sincronizarRetirosDelReparto, repartosPorGastoAdmin, porcionesDeAdmin, repartosPorGasto, porcionesDe, responderSiReparto, esAjena } from "../utils/repartoGasto.js";
 import Gasto from "../models/Gasto.js";
 
 // En casa central, ¿la factura deja algo en la oficina? Lo que no va a una
@@ -410,8 +410,11 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
     })).map((x) => x.id));
     const cuentaDe = new Map(deudas.filter((d) => marcados.has(d.pago_id)).map((d) => [d.gasto_admin_id, d.cuenta_id]));
     const cajaDe = await cajasQuePagaron("gasto_admin_id", gastos.map((g) => g.id));
+    // Las facturas con rubro propio: qué parte del gasto es de cada rubro.
+    const partes = await partesPorRubro(gastos, true);
     res.json(gastos.map((g) => ({
       ...g.toJSON(),
+      ...(partes.has(g.id) ? { partes_rubro: partes.get(g.id) } : {}),
       pagado_por_socio_id: socioDe.get(g.id) || null,
       pagado_por_cuenta_id: cuentaDe.get(g.id) || null,
       pagado_por_caja_id: cajaDe.get(g.id) || null,

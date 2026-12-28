@@ -11,6 +11,7 @@
 
 import { Op } from "sequelize";
 import RubroFlujo from "../models/RubroFlujo.js";
+import ConceptoGasto from "../models/ConceptoGasto.js";
 import MovimientoFondos from "../models/MovimientoFondos.js";
 import Pago from "../models/Pago.js";
 import PagoImputacion from "../models/PagoImputacion.js";
@@ -31,7 +32,7 @@ import Cheque from "../models/Cheque.js";
 import UsoSaldoAFavor from "../models/UsoSaldoAFavor.js";
 import { IMPUESTOS_A_CUENTA } from "./clasificacionGasto.js";
 import { sembrarRubrosFlujo } from "./rubrosFlujoSeed.js";
-import { porcionesConRubro, facturasConRubro, repartosPorGasto, porcionesDe, repartosPorGastoAdmin, porcionesDeAdmin, netearPorciones } from "./repartoGasto.js";
+import { porcionesConRubro, facturasDePorcion, facturasConRubro, repartosPorGasto, porcionesDe, repartosPorGastoAdmin, porcionesDeAdmin, netearPorciones } from "./repartoGasto.js";
 import { aperturaDeReintegros, repartirEnGastos } from "./rendiciones.js";
 import Obra2 from "../models/Obra.js";
 import CuentaRelacionada2 from "../models/CuentaRelacionada.js";
@@ -161,6 +162,7 @@ export async function lineasDeCaja({ desde, hasta }) {
   const nombreObra = new Map((await Obra2.findAll({ attributes: ["id", "nombre"], paranoid: false })).map((o) => [o.id, o.nombre]));
   // Las facturas con rubro propio (lo que dejan en la oficina).
   const facturasRubro = await facturasConRubro({ gastoIds: idsGasto, adminIds: idsAdmin });
+  const nombreConcepto = new Map((await ConceptoGasto.findAll({ attributes: ["id", "nombre"] })).map((c) => [c.id, c.nombre]));
   const nombreCuenta = new Map((await CuentaRelacionada2.findAll({ attributes: ["id", "nombre"], paranoid: false })).map((c) => [c.id, c.nombre]));
   const nombreSocio = new Map((await Socio.findAll({ attributes: ["id", "nombre"] })).map((s) => [s.id, s.nombre]));
 
@@ -226,6 +228,12 @@ export async function lineasDeCaja({ desde, hasta }) {
         proveedor: g.proveedor || null,
         // Para el detalle de pagos del informe impreso.
         detalle: g.descripcion || null,
+        // Con qué gasto buscarlo, y de qué facturas suyas es este renglón cuando
+        // tienen rubro propio: "Pólizas de obras terminadas" salía con la
+        // descripción del lote y la contadora no encontraba el gasto (28/12/2026).
+        gasto: { origen: esAdmin ? "admin" : "obra", id: g.id },
+        concepto: ajena ? null : nombreConcepto.get(porcion.rubro_flujo_id ? porcion.concepto_id : g.concepto_id) || null,
+        facturas: facturasDePorcion(porcion, (esAdmin ? facturasRubro.porAdmin : facturasRubro.porGasto).get(g.id)),
       });
     }
   }

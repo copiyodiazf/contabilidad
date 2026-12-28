@@ -165,6 +165,52 @@ export async function facturasConRubro({ gastoIds = [], adminIds = [] } = {}, tr
   return { porGasto, porAdmin };
 }
 
+/** Los números de las facturas de una porción con rubro propio, para nombrarlas. */
+export function facturasDePorcion(porcion, facturas = []) {
+  if (!porcion.rubro_flujo_id) return [];
+  return (facturas || [])
+    .filter((f) => Number(f.rubro_flujo_id) === Number(porcion.rubro_flujo_id) && (Number(f.concepto_id) || null) === (Number(porcion.concepto_id) || null))
+    .map((f) => f.nro_comprobante).filter(Boolean);
+}
+
+/**
+ * Qué parte de cada gasto es de cada rubro, en los que tienen facturas con rubro
+ * propio: Map id → [{ rubro_flujo_id, concepto_id, porcion, facturas }]. Un
+ * gasto sin esas facturas no está: es entero de su rubro.
+ *
+ * Lo usan las listas de gastos para filtrar por rubro con la misma cuenta que
+ * el flujo de caja. El flujo mostraba $526.198,30 de "Pólizas de obras
+ * terminadas" en noviembre, facturas de dos lotes de Alba cargados en GASTOS DE
+ * CERTIFICADO, y filtrando por ese rubro no salía nada (Falube, 28/12/2026).
+ * Lo que va a una obra, a otra empresa o a un socio sigue en el rubro del gasto.
+ */
+export async function partesPorRubro(gastos = [], esAdmin = false) {
+  const mapa = new Map();
+  const ids = gastos.map((g) => g.id);
+  if (!ids.length) return mapa;
+  const { porGasto, porAdmin } = await facturasConRubro(esAdmin ? { adminIds: ids } : { gastoIds: ids });
+  const facturasDe = esAdmin ? porAdmin : porGasto;
+  if (!facturasDe.size) return mapa;
+  const repartos = esAdmin ? await repartosPorGastoAdmin([...facturasDe.keys()]) : await repartosPorGasto([...facturasDe.keys()]);
+  for (const g of gastos) {
+    const facturas = facturasDe.get(g.id);
+    if (!facturas) continue;
+    const partes = new Map();
+    for (const p of netearPorciones(porcionesConRubro(g, repartos.get(g.id), facturas, esAdmin))) {
+      const propio = !!p.rubro_flujo_id;
+      const rubro = propio ? p.rubro_flujo_id : (g.rubro_flujo_id || null);
+      const concepto = propio ? (p.concepto_id || null) : (g.concepto_id || null);
+      const k = `${rubro}|${concepto}`;
+      const x = partes.get(k) || { rubro_flujo_id: rubro, concepto_id: concepto, porcion: 0, facturas: [] };
+      x.porcion += p.porcion;
+      x.facturas.push(...facturasDePorcion(p, facturas));
+      partes.set(k, x);
+    }
+    mapa.set(g.id, [...partes.values()]);
+  }
+  return mapa;
+}
+
 /** Map gasto_id → filas de reparto, para no consultar una vez por gasto. */
 export async function repartosPorGasto(gastoIds, transaction) {
   const mapa = new Map();

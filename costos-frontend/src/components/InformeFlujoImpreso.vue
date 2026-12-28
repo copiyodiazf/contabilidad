@@ -254,7 +254,7 @@
               <span v-if="r.naturaleza !== 'gasto'" class="ii-muted ii-chico">({{ nombreNat(r.naturaleza).toLowerCase() }})</span></td>
               <td class="n">{{ moneda(r.total) }}</td></tr>
             <tr v-for="(p, i) in r.items || []" :key="i" class="g2">
-              <td class="ii-fecha">{{ fecha(p.fecha) }}</td><td>{{ p.proveedor || '—' }}</td><td>{{ p.detalle || '—' }}</td>
+              <td class="ii-fecha">{{ fecha(p.fecha) }}</td><td>{{ p.proveedor || '—' }}</td><td>{{ detalleDePago(p) || '—' }}</td>
               <td class="ii-muted">{{ p.obra || (r.naturaleza === 'gasto' ? 'Oficina' : '—') }}</td><td class="n">{{ moneda(p.importe) }}</td>
             </tr>
           </tbody>
@@ -274,6 +274,7 @@
 // informe del servidor y los conceptos de ingreso ya armados.
 import { empresa, marca } from "../config/empresa.js";
 import EncabezadoImpreso from "./EncabezadoImpreso.vue";
+import { detalleDePago } from "../utils/numeroGasto.js";
 import { COLOR_CATEGORIA, COLOR_ENTRADA, COLOR_NO_COSTO, NOMBRE_NATURALEZA, pesosCorto } from "../utils/coloresGraficos.js";
 
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -427,6 +428,7 @@ export default {
     },
   },
   methods: {
+    detalleDePago,
     moneda(v) { return "$" + Number(v || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
     pesos(v) { return "$" + Math.round(Number(v || 0)).toLocaleString("es-AR"); },
     nombreCorto(c) {

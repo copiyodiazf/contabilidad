@@ -61,7 +61,7 @@ import { pagosEnRangoPorGasto } from "../utils/pagosEnRango.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import { ajustarPagosDeChequesDe, registrarPagosDeChequesDebitados } from "../utils/pagosDeCheques.js";
 import { verificarDuplicado, responderSiGastoDuplicado } from "../utils/duplicados.js";
-import { facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, sincronizarRetirosDelReparto, quitarCreditosDelReparto, restaurarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
+import { partesPorRubro, facturaVaALaOficina, validarReparto, sincronizarReparto, sincronizarCreditosDelReparto, sincronizarRetirosDelReparto, quitarCreditosDelReparto, restaurarCreditosDelReparto, responderSiReparto, dondeTocaLaObra } from "../utils/repartoGasto.js";
 import { responderSiDeudaConDevoluciones } from "../utils/deudaConDevoluciones.js";
 import {
   saldosDe, calcularSaldo, pagarAlRegistrar, ajustarPagoAlRegistrar, verificarQueNoExcede, responderSiExceso,
@@ -192,8 +192,11 @@ const like = (v) => ({ [Op.like]: `%${String(v).trim()}%` });
 async function conSaldos(gastos) {
   if (!gastos || gastos.length === 0) return gastos;
   const porId = await saldosDe("gasto_id", gastos.map((g) => g.id));
+  // Lo de la oficina con rubro propio: qué parte del gasto es de cada rubro.
+  const partes = await partesPorRubro(gastos);
   return gastos.map((g) => ({
     ...(g.toJSON ? g.toJSON() : g),
+    ...(partes.has(g.id) ? { partes_rubro: partes.get(g.id) } : {}),
     pago: calcularSaldo(g.monto_total, porId.get(g.id) || []),
   }));
 }

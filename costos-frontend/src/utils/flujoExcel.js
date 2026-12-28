@@ -7,6 +7,7 @@
 // Cada hoja lleva el encabezado de la empresa (utils/excelMarca.js).
 
 import { marca } from "../config/empresa.js";
+import { detalleDePago } from "./numeroGasto.js";
 import { argb, DINERO, FILA_INICIO, nuevoLibro, hojaConMarca, cabeceraTabla, seccion, filaDato, filaTotal, descargarLibro } from "./excelMarca.js";
 
 // "2026-09-02" → fecha de Excel (a medianoche UTC: sin correrse un día por la zona).
@@ -180,7 +181,7 @@ export async function descargarFlujoExcel(d) {
       const fila = pg.getRow(FILA_INICIO + 1 + j);
       fila.values = [
         fechaExcel(p.fecha), p.categoriaNombre || "", p.rubro || "", d.nombreNaturaleza?.[p.naturaleza] || p.naturaleza || "",
-        p.proveedor || "", p.detalle && p.detalle !== p.proveedor ? p.detalle : "", p.obra || "Oficina y estructura", n2(p.importe),
+        p.proveedor || "", detalleDePago(p), p.obra || "Oficina y estructura", n2(p.importe),
       ];
       fila.getCell(1).numFmt = "dd/mm/yyyy";
       fila.getCell(8).numFmt = DINERO;

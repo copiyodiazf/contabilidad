@@ -93,6 +93,7 @@
         <p v-if="segunCaja" class="nota-caja">
           Con fechas, cada gasto aparece en la fecha en que salió la plata, como en el flujo de caja:
           lo pagado por transferencia o en efectivo en su día y cada cheque cuando se debitó.
+          Los de una rendición de caja, cuando la empresa le pagó la rendición al socio.
           Un gasto que todavía no se pagó no aparece.
         </p>
         <div class="table-wrapper">
@@ -112,8 +113,8 @@
                 <td>{{ f.descripcion }}</td>
                 <td>{{ f.proveedor || '—' }}<span v-if="f.raw.cuit" class="sub bloque">CUIT {{ f.raw.cuit }}</span></td>
                 <td>{{ f.nro_comprobante || '—' }}</td>
-                <td>{{ labelPago(f.forma_pago) }}<span v-if="f.pagoEnRango" class="sub bloque">{{ f.pagoEnRango.pagado_por ? `Lo pagó ${f.pagoEnRango.pagado_por} (le debemos)` : f.pagoEnRango.cheque_numero ? `Cheque N° ${f.pagoEnRango.cheque_numero}, debitado` : `Pagado por ${labelPago(f.pagoEnRango.medio).toLowerCase()}` }}</span></td>
-                <td class="num"><strong>$ {{ fmt(f.monto) }}</strong><span v-if="f.pagoEnRango && Math.abs(Number(f.monto) - Number(f.origen === 'obra' ? f.raw.monto_total : f.raw.monto)) > 0.01" class="sub bloque">de un gasto de $ {{ fmt(f.origen === 'obra' ? f.raw.monto_total : f.raw.monto) }} del {{ formatFecha(f.raw.fecha) }}</span><span v-if="Number(f.raw.saldo_a_favor) > 0" class="a-favor">Queda ${{ fmt(f.raw.saldo_a_favor) }} a favor con el proveedor</span><span v-if="composicionDe(f.raw.facturas).hayNotas" class="composicion">Factura ${{ fmt(composicionDe(f.raw.facturas).facturas) }}<template v-if="composicionDe(f.raw.facturas).notas_debito"> + ND ${{ fmt(composicionDe(f.raw.facturas).notas_debito) }}</template><template v-if="composicionDe(f.raw.facturas).notas_credito"> − NC ${{ fmt(composicionDe(f.raw.facturas).notas_credito) }}</template></span></td>
+                <td>{{ labelPago(f.forma_pago) }}<span v-if="f.pagoEnRango" class="sub bloque"><template v-if="f.pagoEnRango.rendicion">Rendición de caja N° {{ f.pagoEnRango.rendicion }} · </template>{{ f.pagoEnRango.pagado_por ? `Lo pagó ${f.pagoEnRango.pagado_por} (le debemos)` : f.pagoEnRango.cheque_numero ? `Cheque N° ${f.pagoEnRango.cheque_numero}, debitado` : `Pagado por ${labelPago(f.pagoEnRango.medio).toLowerCase()}` }}</span></td>
+                <td class="num"><strong>$ {{ fmt(f.monto) }}</strong><span v-if="(f.pagoEnRango || f.parte) && Math.abs(Number(f.monto) - Number(f.origen === 'obra' ? f.raw.monto_total : f.raw.monto)) > 0.01" class="sub bloque">de un gasto de $ {{ fmt(f.origen === 'obra' ? f.raw.monto_total : f.raw.monto) }} del {{ formatFecha(f.raw.fecha) }}</span><span v-if="Number(f.raw.saldo_a_favor) > 0" class="a-favor">Queda ${{ fmt(f.raw.saldo_a_favor) }} a favor con el proveedor</span><span v-if="composicionDe(f.raw.facturas).hayNotas" class="composicion">Factura ${{ fmt(composicionDe(f.raw.facturas).facturas) }}<template v-if="composicionDe(f.raw.facturas).notas_debito"> + ND ${{ fmt(composicionDe(f.raw.facturas).notas_debito) }}</template><template v-if="composicionDe(f.raw.facturas).notas_credito"> − NC ${{ fmt(composicionDe(f.raw.facturas).notas_credito) }}</template></span></td>
                 <td>
                   <span v-if="!f.pago" class="sub">—</span>
                   <span v-else-if="f.pago.esta_pagado" class="badge b-pagado"><i class="fas fa-check"></i> Pagado</span>
@@ -257,6 +258,7 @@ import RegistrarPago from "../components/RegistrarPago.vue";
 import { cargarCatalogo } from "../utils/catalogoGastos.js";
 import { textoPeriodoSueldo } from "../components/PeriodoSueldo.vue";
 
+const redondear = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const filtrosVacios = () => ({ numero: "", destino: "", desde: "", hasta: "", proveedor: "", comprobante: "", formaPago: "", rubros: [], conceptos: [] });
 
 export default {
@@ -366,10 +368,10 @@ export default {
       // Antes un gasto de julio con un cheque que vencía en septiembre salía en
       // septiembre con su fecha de julio y el monto entero.
       const abrir = (f) => Array.isArray(f.raw.pagos_en_rango)
-        ? f.raw.pagos_en_rango.map((p) => ({ ...f, fecha: p.fecha, monto: p.importe, pagoEnRango: p, clave: `${f.origen}-${f.id}-${p.pago_id}` }))
-        : [{ ...f, clave: `${f.origen}-${f.id}` }];
+        ? f.raw.pagos_en_rango.map((p) => ({ ...f, fecha: p.fecha, monto: f.parte ? redondear(p.importe * f.parte.porcion) : p.importe, pagoEnRango: p, clave: `${f.origen}-${f.id}-${p.pago_id}${f.claveParte || ""}` }))
+        : [{ ...f, clave: `${f.origen}-${f.id}${f.claveParte || ""}` }];
       return [...deObra, ...deOficina]
-        .filter((f) => this.buscado || this.pasaRubroYConcepto(f.raw))
+        .flatMap(this.partesElegidas)
         .flatMap(abrir)
         .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || b.id - a.id);
     },
@@ -378,7 +380,7 @@ export default {
       if (this.filtros.rubros.length < 2) return [];
       const m = new Map();
       for (const f of this.filas) {
-        const nombre = f.raw.rubroFlujo?.nombre || "Sin rubro";
+        const nombre = (f.parte ? this.rubroPorId(f.parte.rubro_flujo_id)?.nombre : null) || f.raw.rubroFlujo?.nombre || "Sin rubro";
         const x = m.get(nombre) || { nombre, total: 0, cantidad: 0 };
         x.total += Number(f.monto) || 0;
         x.cantidad++;
@@ -418,10 +420,31 @@ export default {
       const elegidos = this.filtros.conceptos.filter((c) => deEseRubro.includes(c));
       return !elegidos.length || elegidos.includes(String(g.concepto_id || ""));
     },
+    rubroPorId(id) { return this.catalogo.find((r) => Number(r.id) === Number(id)) || null; },
+    // Con rubros tildados, un gasto con facturas de rubro propio aporta solo la
+    // parte de esos rubros, por el mismo importe que el flujo de caja. Antes se
+    // miraba solo el rubro del gasto: las "Pólizas de obras terminadas" que
+    // están dentro de un lote de Alba salían en el flujo y acá no (28/12/2026).
+    partesElegidas(f) {
+      if (this.buscado) return [f];
+      const deLaCategoria = f.origen === "obra" || this.cat.todos || gastoCentralEsDe(this.cat, f.raw);
+      const partes = f.raw.partes_rubro;
+      if (!partes?.length || !this.filtros.rubros.length) return deLaCategoria && this.pasaRubroYConcepto(f.raw) ? [f] : [];
+      return partes.filter((p) => this.pasaRubroYConcepto(p)).map((p) => {
+        const rubro = this.rubroPorId(p.rubro_flujo_id);
+        const concepto = rubro?.conceptos?.find((c) => Number(c.id) === Number(p.concepto_id));
+        return {
+          ...f, parte: p, claveParte: `-r${p.rubro_flujo_id}-${p.concepto_id || 0}`,
+          detalle: rubro ? `${rubro.nombre}${concepto ? ` · ${concepto.nombre}` : ""}` : f.detalle,
+          nro_comprobante: p.facturas.length ? p.facturas.join(", ") : f.nro_comprobante,
+          monto: redondear(f.monto * p.porcion),
+        };
+      });
+    },
     // La categoría de un gasto, para los subtotales de "todos los gastos".
     categoriaDeFila(f) {
       const g = f.raw;
-      const clave = g.rubroFlujo?.categoria
+      const clave = (f.parte && this.rubroPorId(f.parte.rubro_flujo_id)?.categoria) || g.rubroFlujo?.categoria
         || (f.origen === "obra" ? CATEGORIAS_GASTO.find((c) => c.tipoObra === g.tipo)?.catalogo : CATEGORIAS_GASTO.find((c) => (c.admin || []).includes(g.categoria))?.catalogo);
       return CATEGORIAS_GASTO.find((c) => c.catalogo === clave)?.texto || "Sin categoría";
     },
@@ -471,8 +494,10 @@ export default {
           if (f.proveedor) params.proveedor = f.proveedor;
           if (f.comprobante) params.nro_comprobante = f.comprobante;
           const lista = (await api.get("/gastos-admin", { params })).data || [];
+          // Uno de otra categoría queda si tiene facturas con rubro propio: se
+          // muestra solo si se tilda ese rubro (partesElegidas).
           this.gastosAdmin = lista.filter((g) =>
-            (this.cat.todos || gastoCentralEsDe(this.cat, g)) && (!f.formaPago || g.forma_pago === f.formaPago));
+            (this.cat.todos || gastoCentralEsDe(this.cat, g) || g.partes_rubro) && (!f.formaPago || g.forma_pago === f.formaPago));
         } else {
           this.gastosAdmin = [];
         }

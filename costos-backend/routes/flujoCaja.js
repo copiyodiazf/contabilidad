@@ -336,7 +336,8 @@ router.get("/informe", authMiddleware, puedeVerCostos, async (req, res) => {
         const r = rubros.get(l.rubro) || { rubro: l.rubro, naturaleza: l.naturaleza, clasificado: l.clasificado, total: 0, items: [] };
         r.total = r2(r.total + l.importe);
         // Cada pago, para el anexo del informe impreso: cuándo, a quién, por qué y de qué obra.
-        r.items.push({ fecha: l.fecha, proveedor: l.proveedor || null, detalle: l.detalle || null, obra: l.obra || null, importe: r2(l.importe) });
+        r.items.push({ fecha: l.fecha, proveedor: l.proveedor || null, detalle: l.detalle || null, obra: l.obra || null, importe: r2(l.importe),
+          gasto: l.gasto || null, concepto: l.concepto || null, facturas: l.facturas || [] });
         rubros.set(l.rubro, r);
       }
       const lista = [...rubros.values()]
