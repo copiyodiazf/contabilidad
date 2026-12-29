@@ -765,8 +765,9 @@
           </template>
 
           <!-- En dinero: lo que importa es el total. Se escribe cuánto se devuelve
-               (o cuánto nos pagaron) y se cancela desde la deuda más vieja a la
-               más nueva. El detalle de a qué deuda va cada parte queda a mano. -->
+               (o cuánto nos pagaron) y el sistema propone ir de la deuda más vieja a
+               la más nueva. A qué deuda va se elige abajo, a la vista: estaba
+               plegado y las contadoras creían que no se podía elegir. -->
           <template v-if="formCanc.forma === 'dinero' && deudasDinero.length">
             <div class="deuda-total">
               <span>{{ formCanc.sentido === 'pagamos' ? 'Le debemos en total' : 'Nos debe en total' }}</span>
@@ -783,7 +784,7 @@
                 <input type="number" step="0.01" min="0" v-model="formCanc.total" @input="formCanc.manual = false" placeholder="0,00" />
                 <button type="button" class="link" @click="cancelarTodo">todo</button>
               </div>
-              <small class="nota">Se cancela desde la deuda más vieja a la más nueva.</small>
+              <small class="nota" v-if="aCancelar.length > 1">Se propone empezar por {{ formCanc.sentido === 'pagamos' ? 'la deuda más vieja' : 'el crédito más viejo' }}. Abajo podés elegir {{ formCanc.sentido === 'pagamos' ? 'otra' : 'otro' }}.</small>
               <small class="nota aviso-sobra" v-if="sobra > 0.009">
                 Sobran {{ simbolo(formCanc.moneda) }} {{ fmt(sobra) }}: no hay más {{ formCanc.sentido === 'pagamos' ? 'deudas' : 'créditos' }} para cancelar.
               </small>
@@ -798,12 +799,14 @@
             No hay {{ formCanc.sentido === 'pagamos' ? 'deudas' : 'créditos' }} con saldo
             {{ formCanc.forma === 'materiales' ? 'en materiales' : '' }}.
           </div>
-          <component :is="formCanc.forma === 'dinero' ? 'details' : 'div'" v-if="aCancelar.length" class="detalle-imp">
+          <component :is="formCanc.forma === 'dinero' ? 'details' : 'div'" v-if="aCancelar.length" class="detalle-imp" :open="formCanc.forma === 'dinero' && aCancelar.length > 1 ? true : null">
           <summary v-if="formCanc.forma === 'dinero'">
-            Ver a qué deuda va cada parte ({{ conImporte }} de {{ aCancelar.length }})
-            <button v-if="formCanc.manual" type="button" class="link" @click.prevent="repartirDeNuevo">repartir de nuevo desde la más vieja</button>
+            <strong>{{ formCanc.sentido === 'pagamos' ? '¿A qué deuda va?' : '¿Qué crédito nos pagó?' }}</strong>
+            <span class="sub">&nbsp; {{ conImporte }} de {{ aCancelar.length }} con importe</span>
+            <button v-if="formCanc.manual || formCanc.primero" type="button" class="link" @click.prevent="repartirDeNuevo">volver a empezar por {{ formCanc.sentido === 'pagamos' ? 'la más vieja' : 'el más viejo' }}</button>
           </summary>
-          <div v-for="o in aCancelar" :key="o.id" class="imp">
+          <div :class="{ 'lista-imp': formCanc.forma === 'dinero' }">
+          <div v-for="o in aCancelar" :key="o.id" :class="['imp', { elegida: previa(o).pagado > 0 }]">
             <div class="imp-desc">
               <strong>{{ formatFecha(o.fecha) }} · {{ o.tipo === 'materiales' ? o.material_descripcion : o.concepto }}</strong>
               <span class="sub bloque" v-if="o.tipo === 'materiales'">
@@ -836,12 +839,14 @@
                   <input type="number" step="0.01" min="0" :max="o.saldo" v-model="imp(o).importe" @input="alEditarLinea" />
                 </div>
                 <button type="button" class="link" @click="imp(o).importe = o.saldo; alEditarLinea()">todo</button>
+                <button v-if="aCancelar.length > 1 && Number(formCanc.total) > 0 && formCanc.primero !== o.id" type="button" class="link" @click="empezarPor(o)">empezar por {{ formCanc.sentido === 'pagamos' ? 'esta' : 'este' }}</button>
               </div>
               <div class="sub" v-if="o.moneda === 'USD' && formCanc.moneda === 'ARS' && Number(imp(o).importe) > 0 && Number(formCanc.tipo_cambio) > 0">
                 Se pagan $ {{ fmt(previa(o).pagado) }}
                 · <span :class="claseDiferencia(o.sentido, previa(o).diferencia)">diferencia de cambio $ {{ fmt(previa(o).diferencia) }}</span>
               </div>
             </template>
+          </div>
           </div>
           </component>
 
@@ -1599,7 +1604,8 @@ export default {
         cheque: { numero: "", banco: "", cuenta_bancaria_id: "", fecha_emision: this.hoy, fecha_vencimiento: "", fecha_cobro: "" },
         imputaciones: this.imputacionesVacias(),
         // El total de la operación; si se toca una línea a mano, manda el detalle.
-        total: "", manual: false,
+        // "primero": la deuda por la que se eligió empezar a repartir el total.
+        total: "", manual: false, primero: null,
       };
       this.modal = "cancelacion";
     },
@@ -1610,8 +1616,9 @@ export default {
       for (const o of this.conSaldo) r[o.id] = { importe: "", cantidad: "", cotizacion_devolucion: "" };
       return r;
     },
-    limpiarImputaciones() { this.formCanc.imputaciones = this.imputacionesVacias(); this.formCanc.manual = false; this.repartir(); },
-    // El total se reparte de la deuda más vieja a la más nueva. En pesos, una
+    limpiarImputaciones() { this.formCanc.imputaciones = this.imputacionesVacias(); this.formCanc.manual = false; this.formCanc.primero = null; this.repartir(); },
+    // El total se reparte de la deuda más vieja a la más nueva, salvo que se haya
+    // elegido empezar por otra: lo que sobra de esa sigue el orden. En pesos, una
     // deuda en dólares se cancela al tipo de cambio que se puso (si no hay,
     // se saltea); en dólares, solo las deudas en dólares.
     repartir() {
@@ -1619,7 +1626,8 @@ export default {
       if (f.forma !== "dinero" || f.manual || !f.imputaciones) return;
       let resto = Number(f.total) || 0;
       const tc = Number(f.tipo_cambio) || 0;
-      for (const o of this.aCancelar) {
+      const orden = [...this.aCancelar].sort((a, b) => (b.id === f.primero) - (a.id === f.primero));
+      for (const o of orden) {
         const i = f.imputaciones[o.id];
         if (!i || o.tipo === "materiales") continue;
         let importe = 0;
@@ -1637,7 +1645,13 @@ export default {
         i.importe = importe > 0 ? r2(importe) : "";
       }
     },
-    repartirDeNuevo() { this.formCanc.manual = false; this.repartir(); },
+    repartirDeNuevo() { this.empezarPor(null); },
+    // El mismo total, pero primero a la deuda elegida.
+    empezarPor(o) {
+      this.formCanc.primero = o ? o.id : null;
+      this.formCanc.manual = false;
+      this.repartir();
+    },
     // Tocar una línea a mano: el total pasa a ser la suma de las líneas.
     alEditarLinea() {
       this.formCanc.manual = true;
@@ -1843,7 +1857,10 @@ td.acciones .btn-sm + .btn-sm { margin-left: 4px; }
 .fila-total input { max-width: 220px; }
 .aviso-sobra { color: #9a3412 !important; }
 details.detalle-imp { margin: 6px 0 10px; }
-details.detalle-imp summary { cursor: pointer; font-size: .85rem; color: var(--color-accent, #2a78d6); margin-bottom: 6px; }
+details.detalle-imp summary { cursor: pointer; font-size: .92rem; margin-bottom: 6px; }
+/* Con muchas deudas, la lista se recorre sola y el botón Registrar queda cerca. */
+.lista-imp { max-height: 340px; overflow-y: auto; padding-right: 4px; }
+.imp.elegida { border-color: var(--color-accent); background: var(--color-accent-dim); }
 .filtro-mes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 12px 0 4px; }
 .cuenta-resumen.mes .cr-bloque { background: rgba(42,120,214,0.06); }
 tfoot tr.total td { font-weight: 800; border-top: 2px solid #cbd5e1; background: rgba(100,116,139,0.06); }

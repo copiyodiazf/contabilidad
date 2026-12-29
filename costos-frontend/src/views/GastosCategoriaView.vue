@@ -88,7 +88,7 @@
     <!-- Listado -->
     <div class="card">
       <div v-if="cargando" class="vacio">Cargando...</div>
-      <div v-else-if="!filas.length" class="vacio">{{ buscado && !cat.todos ? `No hay un gasto con ese número en ${cat.texto}. Buscalo en Gastos → Buscar y sumar gastos.` : buscado ? "No hay un gasto con ese número." : "No hay gastos con esos filtros." }}</div>
+      <div v-else-if="!filas.length" class="vacio">{{ buscado ? "No hay un gasto con ese número." : "No hay gastos con esos filtros." }}</div>
       <template v-else>
         <p v-if="segunCaja" class="nota-caja">
           Con fechas, cada gasto aparece en la fecha en que salió la plata, como en el flujo de caja:
@@ -109,7 +109,7 @@
                 <td class="num-gasto">{{ f.id }}</td>
                 <td>{{ formatFecha(f.fecha) }}</td>
                 <td><span :class="['destino', f.origen === 'admin' ? 'd-admin' : 'd-obra']">{{ f.destino }}</span></td>
-                <td>{{ f.detalle || '—' }}</td>
+                <td>{{ f.detalle || '—' }}<span v-if="buscado && !cat.todos && categoriaDeFila(f) !== cat.texto" class="sub bloque">Está en {{ categoriaDeFila(f) }}</span></td>
                 <td>{{ f.descripcion }}</td>
                 <td>{{ f.proveedor || '—' }}<span v-if="f.raw.cuit" class="sub bloque">CUIT {{ f.raw.cuit }}</span></td>
                 <td>{{ f.nro_comprobante || '—' }}</td>
@@ -463,13 +463,15 @@ export default {
       const numero = leerNumeroGasto(this.filtros.numero);
       this.buscado = !!numero;
       // Por número se busca ese gasto y nada más: con las fechas puestas, uno
-      // sin pagar o pagado otro mes no aparecería.
+      // sin pagar o pagado otro mes no aparecería. Tampoco cuenta la categoría:
+      // la contadora buscó el 351 fuera de Equipos y maquinarias, donde está, y no salía
+      // nada (29/12/2026). Se muestra igual, y la fila dice en cuál está.
       const f = numero ? filtrosVacios() : this.filtros;
       this.segunCaja = !!(f.desde || f.hasta);
       try {
         // De obra: si el filtro no pide solo casa central.
         if (f.destino !== "admin" && numero?.origen !== "admin") {
-          const params = this.cat.tipoObra ? { tipo: this.cat.tipoObra } : {};
+          const params = this.cat.tipoObra && !numero ? { tipo: this.cat.tipoObra } : {};
           if (numero) params.id = numero.id;
           if (f.destino) params.obra_id = f.destino;
           if (f.desde) params.fecha_desde = f.desde;
@@ -496,7 +498,7 @@ export default {
           // Uno de otra categoría queda si tiene facturas con rubro propio: se
           // muestra solo si se tilda ese rubro (partesElegidas).
           this.gastosAdmin = lista.filter((g) =>
-            (this.cat.todos || gastoCentralEsDe(this.cat, g) || g.partes_rubro) && (!f.formaPago || g.forma_pago === f.formaPago));
+            (numero || this.cat.todos || gastoCentralEsDe(this.cat, g) || g.partes_rubro) && (!f.formaPago || g.forma_pago === f.formaPago));
         } else {
           this.gastosAdmin = [];
         }
@@ -537,7 +539,8 @@ export default {
       if (f.origen === "obra") {
         this.$router.push({ name: "EditarGasto", params: { obraId: f.raw.obra_id, gastoId: f.id }, query: { volver: this.$route.fullPath } });
       } else {
-        const catalogo = this.cat.catalogo || f.raw.rubroFlujo?.categoria || undefined;
+        // Buscado por número puede ser de otra categoría: se abre en la suya.
+        const catalogo = (this.buscado && f.raw.rubroFlujo?.categoria) || this.cat.catalogo || f.raw.rubroFlujo?.categoria || undefined;
         this.$router.push({ name: "GastosAdmin", query: { editar: String(f.id), catalogo, volver: this.$route.fullPath } });
       }
     },
