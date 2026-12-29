@@ -638,6 +638,10 @@ const TIPOS_BUSQUEDA = {
   obligacion: "Deuda o crédito", cancelacion: "Devolución", caja: "Caja de un socio",
 };
 
+// Un mes entero puede tardar más del minuto que espera la pantalla por defecto.
+// Si cortara antes, diría que falló algo que el servidor sí terminó.
+const ESPERA_LOTE = { timeout: 300000 };
+
 export default {
   name: "ConciliacionView",
   setup() { return { authStore: useAuthStore(), toast: useToast() }; },
@@ -932,7 +936,7 @@ export default {
     async enviar(enganches, mensaje) {
       this.guardando = true;
       try {
-        const r = await api.post(`/extractos/${this.detalle.extracto.id}/conciliar`, { enganches });
+        const r = await api.post(`/extractos/${this.detalle.extracto.id}/conciliar`, { enganches }, ESPERA_LOTE);
         this.detalle = r.data;
         this.hoja = null;
         this.toast.success(mensaje);
@@ -1001,8 +1005,8 @@ export default {
       const id = this.detalle.extracto.id;
       try {
         const enganches = [...conPropuesta.map((m) => this.enganche(m, m.propuesta)), ...noVan.map((m) => ({ movimiento_id: m.id, tipo: "ignorar" }))];
-        if (enganches.length) this.detalle = (await api.post(`/extractos/${id}/conciliar`, { enganches })).data;
-        if (ya.length) this.detalle = (await api.post(`/extractos/${id}/registrar-bancarios`, { movimiento_ids: ya.flatMap((x) => x.movimiento_ids) })).data;
+        if (enganches.length) this.detalle = (await api.post(`/extractos/${id}/conciliar`, { enganches }, ESPERA_LOTE)).data;
+        if (ya.length) this.detalle = (await api.post(`/extractos/${id}/registrar-bancarios`, { movimiento_ids: ya.flatMap((x) => x.movimiento_ids) }, ESPERA_LOTE)).data;
         this.hoja = null;
         this.toast.success(`Listo: ${enganches.length + this.renglones(ya)} movimiento(s) conciliados`);
       } catch (err) {
@@ -1023,7 +1027,7 @@ export default {
       if (!confirm(`En el ${this.nombreBanco} se va a:\n\n• ${partes.join("\n• ")}\n\n¿Seguimos?`)) return;
       this.guardando = true;
       try {
-        const r = await api.post(`/extractos/${this.detalle.extracto.id}/registrar-bancarios`, { movimiento_ids: ids });
+        const r = await api.post(`/extractos/${this.detalle.extracto.id}/registrar-bancarios`, { movimiento_ids: ids }, ESPERA_LOTE);
         this.detalle = r.data;
         this.hoja = null;
         const hecho = [];

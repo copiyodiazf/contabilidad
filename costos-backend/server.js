@@ -144,6 +144,10 @@ app.use(
   })
 );
 
+// Confirmar la conciliación de un mes manda todos sus movimientos juntos, cada uno
+// con su propuesta: agosto de Falube eran 250 y 125 KB, y el tope de siempre
+// (100 KB) lo rechazaba entero. No se parte en tandas porque es todo o nada.
+app.use("/api/extractos/:id/conciliar", express.json({ limit: "3mb" }));
 app.use(express.json());
 
 // Archivos estáticos (comprobantes locales viejos; los nuevos van a Cloudinary)
