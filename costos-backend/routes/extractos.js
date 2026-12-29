@@ -273,6 +273,19 @@ const incluirMovimiento = [
 ];
 
 // ── El saldo del resumen y su continuidad con el anterior ────────────────
+// Una planilla de Excel o un CSV no trae el saldo al cierre aparte: es el del
+// último renglón. Sin esto, agosto de Falube salía con «—» en la lista y
+// septiembre no podía decir que empalmaba con él (29/12/2026).
+async function saldoAlCierre(extractos) {
+  const cierre = new Map(extractos.map((e) => [e.id, e.saldo_final === null || e.saldo_final === undefined ? null : Number(e.saldo_final)]));
+  const faltan = extractos.filter((e) => cierre.get(e.id) === null).map((e) => e.id);
+  await Promise.all(faltan.map(async (id) => {
+    const ultimo = await MovimientoBancario.findOne({ where: { extracto_id: id }, attributes: ["saldo"], order: [["orden", "DESC"], ["id", "DESC"]] });
+    if (ultimo && ultimo.saldo !== null) cierre.set(id, Number(ultimo.saldo));
+  }));
+  return cierre;
+}
+
 async function controlDelSaldo(extracto, movimientos) {
   const deb = movimientos.filter((m) => Number(m.importe) < 0), cred = movimientos.filter((m) => Number(m.importe) > 0);
   const debitos = r2(-deb.reduce((s, m) => s + Number(m.importe), 0)), creditos = r2(cred.reduce((s, m) => s + Number(m.importe), 0));
@@ -297,14 +310,16 @@ async function controlDelSaldo(extracto, movimientos) {
     const mismaCuenta = (c) => !extracto.cuenta || !c || digitos(c).includes(digitos(extracto.cuenta)) || digitos(extracto.cuenta).includes(digitos(c));
     const anterior = (await ExtractoBancario.findAll({ where, order: [["periodo_hasta", "DESC"]], limit: 12 })).find((e) => mismaCuenta(e.cuenta)) || null;
     if (anterior) {
-      const finAnterior = anterior.saldo_final !== null ? Number(anterior.saldo_final) : null;
+      const finAnterior = (await saldoAlCierre([anterior])).get(anterior.id);
+      const mes = (f) => Number(String(f).slice(0, 4)) * 12 + Number(String(f).slice(5, 7));
       const dias = Math.round((new Date(extracto.periodo_desde) - new Date(anterior.periodo_hasta)) / 86400000);
       continuidad = {
         anterior_id: anterior.id, anterior_hasta: anterior.periodo_hasta, saldo_final_anterior: finAnterior,
         coincide: finAnterior !== null && inicial !== null ? Math.abs(finAnterior - inicial) < 0.01 : null,
         diferencia: finAnterior !== null && inicial !== null ? r2(inicial - finAnterior) : null,
-        // Más de un mes entre uno y otro: falta un resumen en el medio.
-        falta_un_resumen: dias > 35,
+        // Más de un mes entre uno y otro, o un mes salteado: del 30/06 al 03/08 van
+        // 34 días y falta todo julio.
+        falta_un_resumen: dias > 35 || mes(extracto.periodo_desde) - mes(anterior.periodo_hasta) > 1,
       };
     }
   }
@@ -710,9 +725,10 @@ router.get("/", authMiddleware, puedeVerCostos, async (req, res) => {
       if (c.estado === "ignorado") porExtracto[id].ignorados += n;
     }
 
+    const cierre = await saldoAlCierre(extractos);
     res.json(
       extractos.map((e) => ({
-        ...e.toJSON(),
+        ...e.toJSON(), saldo_final: cierre.get(e.id),
         conteo: porExtracto[e.id] || { total: 0, pendientes: 0, conciliados: 0, ignorados: 0 },
       }))
     );
