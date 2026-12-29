@@ -77,7 +77,7 @@
             </thead>
             <tbody>
               <tr v-for="g in gastos" :key="g.id">
-                <td class="num-gasto">{{ numeroGasto('admin', g.id) }}</td>
+                <td class="num-gasto">{{ g.id }}</td>
                 <td>{{ formatFecha(g.fecha) }}</td>
                 <td>{{ g.descripcion }}</td>
                 <td>{{ g.proveedor || '—' }}<span v-if="g.categoria === 'sueldo' && g.cuit" class="sub" style="display:block;">CUIT {{ g.cuit }}</span></td>
@@ -135,7 +135,7 @@
       <div class="modal-box">
         <div class="modal-header">
           <h3 v-if="form.caucion && !editando">Lote de facturas de pólizas de caución</h3>
-          <h3 v-else>{{ editando ? 'Editar' : (form.reparto_pendiente ? 'Pago de seguro' : 'Nuevo') }} {{ form.reparto_pendiente && !editando ? '' : 'gasto de casa central' }}<template v-if="editando"> · {{ numeroGasto('admin', form._id) }}</template></h3>
+          <h3 v-else>{{ editando ? 'Editar' : (form.reparto_pendiente ? 'Pago de seguro' : 'Nuevo') }} {{ form.reparto_pendiente && !editando ? '' : 'gasto de casa central' }}<template v-if="editando"> N° {{ form._id }}</template></h3>
           <button @click="cerrarModal" class="modal-close">✕</button>
         </div>
         <div style="padding:20px; display:flex; flex-direction:column; gap:14px;">
@@ -903,7 +903,7 @@ import api from "../config/axios.Config.js";
 import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina } from "../utils/fechas.js";
-import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
+import { leerNumeroGasto } from "../utils/numeroGasto.js";
 import { agregarComprobantesAFormData, comprobanteHref, iconoComprobante, labelTipo } from "../utils/comprobantes.js";
 import ComprobantesInput from "../components/ComprobantesInput.vue";
 import RegistrarPago from "../components/RegistrarPago.vue";
@@ -1242,7 +1242,6 @@ export default {
     modalAgregar(v) { if (v && this.esCaucion) this.prepararCaucion(); },
   },
   methods: {
-    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;
@@ -1749,7 +1748,7 @@ export default {
         return data;
       }
       const { data } = await api.post("/gastos-admin", fd, { headers });
-      this.toast.success(`Gasto registrado: ${numeroGasto("admin", data.id)}`);
+      this.toast.success(`Gasto registrado con el N° ${data.id}`);
       return data;
     },
 

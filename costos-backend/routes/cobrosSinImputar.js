@@ -32,7 +32,7 @@ import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
 import { esFecha, esFechaNoFutura, esMonto, esTexto, validar } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
-import { cobrosConSaldo } from "../utils/cobrosSinImputar.js";
+import { cobrosConSaldo, avisoCobroRepetido } from "../utils/cobrosSinImputar.js";
 
 const router = express.Router();
 const r2 = (n) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -73,6 +73,12 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), async (req, res
       [esMonto(importe), "El importe del cobro tiene que ser un número mayor a 0."],
     ])) return;
     await verificarPeriodo(fecha, undefined, "el cobro cae en ese mes");
+    // El mismo cobro cargado dos veces suma dos veces en la caja: se avisa, y
+    // quien carga dice si es otro.
+    if (!req.body.confirmar_repetido) {
+      const aviso = await avisoCobroRepetido({ fecha, importe });
+      if (aviso) return res.status(409).json({ message: aviso, codigo: "COBRO_REPETIDO" });
+    }
     const c = await CobroSinImputar.create({
       fecha, importe, pagador: texto(req.body.pagador, 150), referencia: texto(req.body.referencia, 120),
       observaciones: texto(req.body.observaciones, 2000), creado_por_id: req.user?.id ?? null,

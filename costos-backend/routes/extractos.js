@@ -164,7 +164,7 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
     // Las deudas y créditos en dinero SUELTOS: los enganchados a un pago, un cheque o un gasto ya figuran por ahí.
     ObligacionRelacionada.findAll({ where: { fecha: enRango, tipo: "dinero", pago_id: null, cheque_id: null, gasto_id: null, gasto_admin_id: null, interes_de_id: null, caja_id: null }, include: [{ model: CuentaRelacionada, as: "cuenta", attributes: ["id", "nombre", "cuit"] }], transaction }),
     CancelacionRelacionada.findAll({ where: { fecha: enRango, forma: "dinero", medio: { [Op.in]: ["transferencia", "efectivo", "otro"] } }, include: [{ model: CuentaRelacionada, as: "cuenta", attributes: ["id", "nombre", "cuit"] }], transaction }),
-    RubroFlujo.findAll({ attributes: ["id", "nombre"], transaction }),
+    RubroFlujo.findAll({ attributes: ["id", "nombre", "categoria"], transaction }),
     ConceptoGasto.findAll({ attributes: ["id", "nombre"], transaction }),
     // El CUIT de cada empleado: los gastos de sueldos y jornales no lo guardan, y el DEBIN trae solo el CUIT.
     Empleado.findAll({ attributes: ["id", "nombre", "apellido", "cuit"], paranoid: false, transaction }),
@@ -173,8 +173,9 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
   ]);
   // El concepto y el rubro, por nombre: varios gastos del mismo concepto que suman un débito.
   const nombreRubro = new Map(rubros.map((r) => [r.id, r.nombre]));
+  const categoriaRubro = new Map(rubros.map((r) => [r.id, r.categoria]));
   const nombreConcepto = new Map(conceptos.map((c) => [c.id, c.nombre]));
-  const conNombres = (g) => ({ ...g, rubro_nombre: nombreRubro.get(g.rubro_flujo_id) || null, concepto_nombre: nombreConcepto.get(g.concepto_id) || null });
+  const conNombres = (g) => ({ ...g, rubro_nombre: nombreRubro.get(g.rubro_flujo_id) || null, rubro_categoria: categoriaRubro.get(g.rubro_flujo_id) || null, concepto_nombre: nombreConcepto.get(g.concepto_id) || null });
   const personas = await personasDeLaEmpresa(plano(empleados), transaction);
   return {
     cheques: plano(cheques), gastos: conCuitDeEmpleados(plano(gastos).map(conNombres), personas),
@@ -205,8 +206,8 @@ const LECTORES = {
     { model: Gasto, as: "gasto", required: false, include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }, { model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre"] }] },
     { model: GastoAdministrativo, as: "gastoAdmin", required: false, include: [{ model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre"] }] },
   ], transaction: t }),
-  gasto: (ids, t) => Gasto.findAll({ where: { id: ids }, include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }, { model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre"] }], transaction: t }),
-  gasto_admin: (ids, t) => GastoAdministrativo.findAll({ where: { id: ids }, include: [{ model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre"] }], transaction: t }),
+  gasto: (ids, t) => Gasto.findAll({ where: { id: ids }, include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }, { model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre", "categoria"] }], transaction: t }),
+  gasto_admin: (ids, t) => GastoAdministrativo.findAll({ where: { id: ids }, include: [{ model: RubroFlujo, as: "rubroFlujo", required: false, attributes: ["id", "nombre", "categoria"] }], transaction: t }),
   socio: (ids, t) => MovimientoSocio.findAll({ where: { id: ids }, include: [{ model: Socio, as: "socio", attributes: ["id", "nombre", "cuit"] }], transaction: t }),
   inversion: (ids, t) => InversionFinanciera.findAll({ where: { id: ids }, transaction: t }),
   rescate: (ids, t) => RescateInversion.findAll({ where: { id: ids }, include: [{ model: InversionFinanciera, as: "inversion", required: false, paranoid: false }], transaction: t }),
@@ -511,7 +512,7 @@ async function armarDetalle(extractoId) {
     ...m,
     destinos: (m.enganches || []).map((e) => {
       const d = destinos.get(`${e.tipo}:${e.destino_id}`);
-      return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, seccion: d?.seccion || null, obra: d?.obra || null,
+      return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, donde: d?.donde || null, seccion: d?.seccion || null, obra: d?.obra || null,
         borrado: !d };
     }),
     // Un impuesto o una comisión del banco (va en el lote por concepto).
@@ -829,12 +830,12 @@ router.get("/:id/buscar", authMiddleware, puedeVerCostos, async (req, res) => {
         if (!d.vale || d.sentido !== sentido) continue;
         const libre = r2(d.importe - (enganchado.get(`${tipo}:${c.id}`) || 0));
         if (libre <= 0.009) continue;
-        const texto = normalizar([d.etiqueta, d.detalle, c.proveedor, c.cuit, c.beneficiario, c.numero, c.nro_comprobante, c.socio?.nombre, c.cuenta?.nombre, c.pagador, c.referencia].filter(Boolean).join(" "));
+        const texto = normalizar([d.etiqueta, d.detalle, d.donde, c.proveedor, c.cuit, c.beneficiario, c.numero, c.nro_comprobante, c.socio?.nombre, c.cuenta?.nombre, c.pagador, c.referencia].filter(Boolean).join(" "));
         const porTexto = palabras.length && palabras.every((w) => texto.includes(w));
         const porImporte = esImporte && (Math.abs(libre - Number(comoNumero)) < 0.01 || String(libre).includes(comoNumero));
         if (palabras.length && !porTexto && !porImporte) continue;
         resultados.push({
-          tipo, destino_id: c.id, etiqueta: d.etiqueta, detalle: d.detalle, fecha: d.fecha, importe: d.importe, libre,
+          tipo, destino_id: c.id, etiqueta: d.etiqueta, detalle: d.detalle, donde: d.donde, fecha: d.fecha, importe: d.importe, libre,
           dias: diasEntre(mov.fecha, d.fecha), exacto: Math.abs(libre - total) < MISMO_IMPORTE,
         });
       }

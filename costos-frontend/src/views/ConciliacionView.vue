@@ -260,6 +260,7 @@
                   <td v-if="m.nota"><span class="sub"><i class="fas fa-circle-info"></i> No se carga: {{ m.nota }}</span></td>
                   <td v-else>
                     <span class="etiqueta">{{ m.propuesta.etiqueta }}</span>
+                    <div v-if="m.propuesta.donde" class="sub donde">{{ m.propuesta.donde }}</div>
                     <div v-if="m.propuesta.detalle" class="sub">{{ m.propuesta.detalle }}</div>
                     <div class="razones"><span v-for="(r, i) in razones(m.propuesta)" :key="i" :class="['razon', r.aviso ? 'razon-aviso' : 'razon-ok']">{{ r.texto }}</span></div>
                   </td>
@@ -369,8 +370,9 @@
               <div v-for="(o, i) in opcionesDe(m)" :key="i" class="opcion">
                 <div class="op-izq">
                   <div class="op-tit"><span class="op-letra">{{ 'ABCDEF'[i] }}</span> {{ o.etiqueta }}</div>
+                  <div v-if="o.donde" class="sub donde">{{ o.donde }}</div>
                   <ul v-if="o.tipo === 'varios'" class="partes">
-                    <li v-for="(p, j) in o.partes" :key="j">{{ p.etiqueta }}{{ p.detalle ? ` · ${p.detalle}` : '' }} — $ {{ formatMonto(p.importe) }}</li>
+                    <li v-for="(p, j) in o.partes" :key="j">{{ p.etiqueta }}{{ p.detalle ? ` · ${p.detalle}` : '' }}{{ p.donde ? ` · ${p.donde}` : '' }} — $ {{ formatMonto(p.importe) }}</li>
                   </ul>
                   <div v-else class="sub">{{ [o.detalle, o.fecha ? `del ${formatFecha(o.fecha)}` : ''].filter(Boolean).join(' · ') }}</div>
                   <div class="razones"><span v-for="(r, j) in razones(o)" :key="j" :class="['razon', r.aviso ? 'razon-aviso' : 'razon-ok']">{{ r.texto }}</span></div>
@@ -470,6 +472,7 @@
                       <div v-for="(d, i) in m.destinos" :key="i" class="enganchado">
                         <i class="fas fa-link"></i> {{ d.etiqueta }}<span v-if="m.destinos.length > 1" class="sub"> · $ {{ formatMonto(d.importe) }}</span>
                         <span v-if="d.borrado" class="badge badge-falta">se borró{{ d.borrado_el ? ` el ${formatFecha(d.borrado_el)}` : '' }}</span>
+                        <div v-if="d.donde" class="sub donde">{{ d.donde }}</div>
                         <div v-if="d.detalle" class="sub">{{ d.detalle }}</div>
                       </div>
                       <div v-if="!m.destinos.length" class="enganchado">{{ textoDestinoViejo(m) }}</div>
@@ -570,6 +573,7 @@
                 <td><input type="checkbox" :checked="elegido(r)" @click.stop="alternar(r)" /></td>
                 <td>
                   <div class="desc"><span class="badge badge-directo">{{ TIPOS_BUSQUEDA[r.tipo] || r.tipo }}</span> {{ r.etiqueta }}</div>
+                  <div v-if="r.donde" class="sub donde">{{ r.donde }}</div>
                   <div v-if="r.detalle" class="sub">{{ r.detalle }}</div>
                 </td>
                 <td style="white-space:nowrap;">{{ formatFecha(r.fecha) }}<div class="sub" v-if="r.dias !== null">{{ r.dias === 0 ? 'el mismo día' : `${r.dias} día(s)` }}</div></td>
@@ -1288,6 +1292,7 @@ export default {
 .entra { color: #2a78d6; font-weight: 700; }
 .enganchado { font-size: 0.88rem; font-weight: 600; color: #15803d; }
 .propuesta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sub.donde { color: #334155; font-weight: 600; }
 .propuesta .etiqueta { font-size: 0.88rem; font-weight: 600; }
 .partes { margin: 4px 0 0 16px; padding: 0; font-size: 0.8rem; }
 .alternativas { margin-top: 6px; font-size: 0.8rem; max-width: 320px; }

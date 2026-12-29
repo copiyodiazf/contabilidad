@@ -13,6 +13,7 @@
 // propuestas. Así se prueba sin levantar nada.
 
 import { esCuit } from "./validacion.js";
+import { NOMBRE_CATEGORIA } from "../models/RubroFlujo.js";
 
 // ── Normalización de texto ───────────────────────────────────────────────
 // Los bancos escriben TODO EN MAYÚSCULAS, sin acentos y con abreviaturas.
@@ -285,6 +286,15 @@ export function detectarGastoBancario(descripcion) {
 // vale, de qué fecha es, a nombre de quién, y cómo se lo muestra.
 const fmt = (n) => Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const TEXTO_SOCIO = { retiro: "Retiro de", reintegro: "Reintegro a", aporte: "Préstamo de" };
+// Dónde está cargado un gasto: su categoría, su rubro y su número. Antes todo lo de
+// la oficina decía "Gasto administrativo", también el combustible, y la contadora de
+// Falube creyó que al confirmarlo se lo cambiaba de rubro (29/12/2026). Va aparte de
+// la etiqueta: con el número adentro, dos registros gemelos dejarían de serlo.
+const dondeEsta = (g, lado) => {
+  const rubro = g.rubroFlujo?.nombre || g.rubro_nombre;
+  const categoria = NOMBRE_CATEGORIA[g.rubroFlujo?.categoria || g.rubro_categoria];
+  return [[categoria, rubro].filter(Boolean).join(" → ") || "Sin rubro", g.id ? `Gasto ${g.id} (${lado})` : null].filter(Boolean).join(" · ");
+};
 const TIPOS = [
   { tipo: "cheque", lista: "cheques", sentido: () => "debito", importe: (c) => c.importe, fecha: (c) => c.fecha_vencimiento,
     nombre: (c) => c.beneficiario, numero: (c) => c.numero,
@@ -292,12 +302,12 @@ const TIPOS = [
     vale: (c) => !["anulado", "rechazado"].includes(String(c.estado || "").toLowerCase()) && c.origen !== "tercero" },
   { tipo: "gasto", lista: "gastos", sentido: () => "debito", importe: (g) => g.monto_total, fecha: (g) => g.fecha,
     nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
-    etiqueta: (g) => `Gasto: ${g.descripcion}`, detalle: (g) => [g.proveedor, g.obra?.nombre].filter(Boolean).join(" · ") || null,
+    etiqueta: (g) => `Gasto de obra: ${g.descripcion}`, donde: (g) => dondeEsta(g, "obra"), detalle: (g) => [g.proveedor, g.obra?.nombre].filter(Boolean).join(" · ") || null,
     // Echeq y cheque físico se enganchan por cheque. Tiene que coincidir con FORMAS_CON_CHEQUES.
     vale: (g) => !["echeq", "cheque"].includes(g.forma_pago) },
   { tipo: "gasto_admin", lista: "gastosAdmin", sentido: () => "debito", importe: (g) => g.monto, fecha: (g) => g.fecha,
     nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
-    etiqueta: (g) => `Gasto administrativo: ${g.descripcion}`, detalle: (g) => g.proveedor || null,
+    etiqueta: (g) => `Gasto de oficina: ${g.descripcion}`, donde: (g) => dondeEsta(g, "oficina"), detalle: (g) => g.proveedor || null,
     vale: (g) => !["echeq", "cheque"].includes(g.forma_pago) },
   { tipo: "socio", lista: "socios", sentido: (m) => (m.tipo === "aporte" ? "credito" : "debito"), importe: (m) => m.importe, fecha: (m) => m.fecha,
     nombre: (m) => m.socio?.nombre, cuit: (m) => m.socio?.cuit,
@@ -345,7 +355,7 @@ export function describirDestino(tipo, c) {
   const d = POR_TIPO[tipo];
   if (!d || !c) return { etiqueta: tipo, detalle: null, importe: 0, fecha: null, sentido: null, vale: false };
   return {
-    etiqueta: d.etiqueta(c), detalle: d.detalle?.(c) || null, importe: r2(Math.abs(Number(d.importe(c)) || 0)),
+    etiqueta: d.etiqueta(c), detalle: d.detalle?.(c) || null, donde: d.donde?.(c) || null, importe: r2(Math.abs(Number(d.importe(c)) || 0)),
     fecha: d.fecha(c) || null, sentido: d.sentido(c), vale: d.vale ? d.vale(c) : true,
   };
 }
@@ -476,7 +486,7 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
         if (banco && banco.length > 3 && texto.includes(banco)) { puntos += PUNTOS.banco; motivos.push(`mismo banco (${c.banco})`); }
       }
       const p = {
-        tipo: def.tipo, destino_id: c.id, etiqueta: def.etiqueta(c), detalle: def.detalle?.(c) || null,
+        tipo: def.tipo, destino_id: c.id, etiqueta: def.etiqueta(c), detalle: def.detalle?.(c) || null, donde: def.donde?.(c) || null,
         importe: disponible, fecha: def.fecha(c), puntos, confianza: confianzaDe(puntos), motivo: motivos.join("; "),
         ...(exacto ? {} : { diferencia }),
       };
@@ -629,7 +639,7 @@ function proponerVarios(movimiento, candidatos, usados, contraparte) {
   const obras = [...new Set(items.map((x) => x.c.obra?.nombre || (x.def.tipo === "gasto_admin" ? "casa central" : null)).filter(Boolean))];
   return {
     tipo: "varios", destino_id: null,
-    partes: items.map((x) => ({ tipo: x.def.tipo, destino_id: x.c.id, importe: x.importe, etiqueta: x.def.etiqueta(x.c), detalle: x.def.detalle(x.c) })),
+    partes: items.map((x) => ({ tipo: x.def.tipo, destino_id: x.c.id, importe: x.importe, etiqueta: x.def.etiqueta(x.c), detalle: x.def.detalle(x.c), donde: x.def.donde?.(x.c) || null })),
     etiqueta: `${items.length} gastos${items[0].c.concepto_nombre ? `: ${items[0].c.concepto_nombre}` : ""}${obras.length ? ` (${obras.join(", ")})` : ""}`,
     detalle: null, importe: total, diferencia, fecha: fechaMax, puntos, confianza: confianzaDe(puntos), motivo: motivos.join("; "), ambiguo: !!ambiguo,
   };

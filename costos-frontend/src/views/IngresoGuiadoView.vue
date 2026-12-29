@@ -207,6 +207,7 @@
 
 <script>
 import api from "../config/axios.Config.js";
+import { cargarCobro } from "../utils/cobroRepetido.js";
 import { useToast } from "vue-toastification";
 import { useAuthStore } from "../stores/authStore.js";
 import { formatFecha, hoyArgentina } from "../utils/fechas.js";
@@ -389,10 +390,12 @@ export default {
         if (c.tipo === "certificado_existente" && this.certElegido && r2(this.certElegido.monto) > this.importe + 0.01) throw new Error(this.avisoMonto);
         if (c.tipo === "certificado_nuevo" && !String(c.numero).trim()) throw new Error("Falta el número de certificado.");
       }
-      const cobro = (await api.post("/cobros-sin-imputar", {
+      const cargado = await cargarCobro("/cobros-sin-imputar", {
         fecha: this.d.fecha, importe: this.importe, pagador: this.d.librador || null, referencia: this.referencia,
         observaciones: "Depósito de cheque",
-      })).data;
+      });
+      if (!cargado) return;
+      const cobro = cargado.data;
       if (!c.obra_id) {
         this.listo = {
           texto: `Cobro de $${this.fmt(this.importe)} registrado sin obra asignada.`,

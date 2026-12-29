@@ -100,7 +100,7 @@
           </thead>
           <tbody>
             <tr v-for="g in gastosHoy" :key="g.id">
-              <td class="num-gasto">{{ numeroGasto('obra', g.id) }}</td>
+              <td class="num-gasto">{{ g.id }}</td>
               <td><span :class="['badge', `badge-${g.tipo}`]">{{ labelTipo(g.tipo) }}</span></td>
               <td>{{ rubroTexto(g) }}</td>
               <td>{{ g.descripcion }}</td>
@@ -138,7 +138,7 @@
               </thead>
               <tbody>
                 <tr v-for="(g, i) in gastosPorTipo(tipo.key)" :key="`${g.id}-${i}`" :class="{ anulado: g._anulado }">
-                  <td class="num-gasto">{{ numeroGasto('obra', g.id) }}</td>
+                  <td class="num-gasto">{{ g.id }}</td>
                   <td>{{ formatFecha(g._fecha_display) }}</td>
                   <td>{{ rubroTexto(g) }}</td>
                   <td>
@@ -290,7 +290,7 @@ import api from "../config/axios.Config.js";
 import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina, formatFecha } from "../utils/fechas.js";
-import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
+import { leerNumeroGasto } from "../utils/numeroGasto.js";
 // labelTipo ya existe acá para el tipo de gasto: el de comprobantes va aparte.
 import { comprobanteHref, iconoComprobante, labelTipo as labelTipoComprobante } from "../utils/comprobantes.js";
 import RegistrarPago from "../components/RegistrarPago.vue";
@@ -389,7 +389,6 @@ export default {
     },
   },
   methods: {
-    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;

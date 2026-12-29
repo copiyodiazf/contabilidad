@@ -7,6 +7,7 @@ import { authMiddleware } from "./auth.js";
 import { hasRole, puedeVerCostos } from "../middlewares/authorization.js";
 import { esFecha, esFechaNoFutura, esMonto, esTexto, enLista, validar, soloCampos } from "../utils/validacion.js";
 import upload from "../middlewares/upload.js";
+import { avisoCobroRepetido } from "../utils/cobrosSinImputar.js";
 import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
 import {
   MAX_ARCHIVOS, subirArchivos, descartarSubidas, guardarComprobantes,
@@ -156,6 +157,13 @@ router.post("/", authMiddleware, hasRole(["admin", "operator"]), upload.array("c
       }
     } else if (await numeroRepetido(obra_id, numeroFinal, null, tipo)) {
       return res.status(409).json({ message: repetidoMsj(tipo, numeroFinal), codigo: "CERTIFICADO_DUPLICADO" });
+    }
+
+    // Si esa plata ya está como cobro sin obra asignada, cargar el certificado
+    // cobrado la cuenta dos veces: hay que imputar el cobro.
+    if (fecha_cobro && !["true", true].includes(req.body.confirmar_repetido)) {
+      const aviso = await avisoCobroRepetido({ fecha: fecha_cobro, importe: monto, soloCobros: true });
+      if (aviso) return res.status(409).json({ message: aviso, codigo: "COBRO_REPETIDO" });
     }
 
     subidas = await subirArchivos(req.files, req.body.comprobantes_tipos);

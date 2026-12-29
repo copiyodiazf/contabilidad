@@ -106,7 +106,7 @@
             </thead>
             <tbody>
               <tr v-for="f in filas" :key="f.clave">
-                <td class="num-gasto">{{ numeroGasto(f.origen, f.id) }}</td>
+                <td class="num-gasto">{{ f.id }}</td>
                 <td>{{ formatFecha(f.fecha) }}</td>
                 <td><span :class="['destino', f.origen === 'admin' ? 'd-admin' : 'd-obra']">{{ f.destino }}</span></td>
                 <td>{{ f.detalle || '—' }}</td>
@@ -241,7 +241,7 @@ import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina, formatFecha } from "../utils/fechas.js";
 import { comprobanteHref, iconoComprobante, labelTipo as labelTipoComprobante } from "../utils/comprobantes.js";
-import { numeroGasto, leerNumeroGasto } from "../utils/numeroGasto.js";
+import { leerNumeroGasto } from "../utils/numeroGasto.js";
 import { FORMAS_PAGO, labelPago } from "../utils/formasPago.js";
 import { textoCompartido } from "../utils/chequeCompartido.js";
 import { categoriaPorId, CATEGORIAS_GASTO, LABEL_CATEGORIA_ADMIN, LABEL_SUBTIPO, estadoObra, gastoCentralEsDe, DESTINO_CENTRAL } from "../utils/categoriasGasto.js";
@@ -400,7 +400,6 @@ export default {
     },
   },
   methods: {
-    numeroGasto,
     // El historial del registro (Control y cierre → Registro de cambios), en otra pestaña.
     historialHref(tabla, id) {
       return this.$router.resolve({ name: "RegistroCambios", query: { tabla, registro_id: String(id) } }).href;

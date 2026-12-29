@@ -240,6 +240,7 @@
 
 <script>
 import api from "../config/axios.Config.js";
+import { cargarCobro } from "../utils/cobroRepetido.js";
 import { useAuthStore } from "../stores/authStore.js";
 import { useToast } from "vue-toastification";
 import { hoyArgentina } from "../utils/fechas.js";
@@ -341,7 +342,7 @@ export default {
           }
         }
         agregarComprobantesAFormData(fd, this.comprobantesNuevos, []);
-        await api.post("/certificados", fd, { headers: { "Content-Type": "multipart/form-data" } });
+        if (!(await cargarCobro("/certificados", fd, { headers: { "Content-Type": "multipart/form-data" } }))) return;
         const fueDevolucion = this.esDevolucion(this.nuevo);
         const cobrado = this.nuevo.fecha_cobro;
         this.nuevo = { tipo: "certificado", numero: "", certificado_origen_id: "", monto: "", fecha_presentacion: "", fecha_cobro: "", devolucion_fondo_reparo: "" };

@@ -205,6 +205,7 @@
 
 <script>
 import api from "../config/axios.Config.js";
+import { cargarCobro } from "../utils/cobroRepetido.js";
 import { useToast } from "vue-toastification";
 import { formatFecha } from "../utils/fechas.js";
 
@@ -273,7 +274,7 @@ export default {
       try {
         const datos = { fecha: f.fecha, importe: f.importe, pagador: f.pagador, referencia: f.referencia, observaciones: f.observaciones };
         if (f.id) await api.put(`/cobros-sin-imputar/${f.id}`, datos);
-        else await api.post("/cobros-sin-imputar", datos);
+        else if (!(await cargarCobro("/cobros-sin-imputar", datos))) return;
         this.toast.success(f.id ? "Cobro corregido" : "Cobro registrado: ya cuenta en la caja");
         this.form = null;
         await this.cargar();
