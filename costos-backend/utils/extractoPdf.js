@@ -63,13 +63,19 @@ async function abrirPdf(buffer) {
   return pdfjs.getDocument({ data, isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 0 }).promise;
 }
 
+// Con la cuenta en descubierto, el BSE escribe el saldo con un espacio después del
+// menos: "- 2.157.579,43". No se reconocía como importe, el renglón no contaba como
+// movimiento y su texto quedaba pegado al anterior: en marzo de Falube se perdieron
+// 5 débitos por $ 4.199.449,49 (30/12/2026).
+const sinEspacioDelMenos = (t) => (/^-\s+[\d.]+,\d{2}$/.test(t) ? t.replace(/\s+/, "") : t);
+
 // Las palabras de una página con su posición (y de arriba hacia abajo).
 async function palabrasDe(pagina, { juntar = true } = {}) {
   const alto = pagina.getViewport({ scale: 1 }).height;
   const { items } = await pagina.getTextContent();
   const ps = items
     .filter((it) => String(it.str || "").trim())
-    .map((it) => ({ t: String(it.str).trim(), x0: it.transform[4], x1: it.transform[4] + it.width, y: alto - it.transform[5] }));
+    .map((it) => ({ t: sinEspacioDelMenos(String(it.str).trim()), x0: it.transform[4], x1: it.transform[4] + it.width, y: alto - it.transform[5] }));
   return juntar ? juntarPartidas(ps) : ps;
 }
 
