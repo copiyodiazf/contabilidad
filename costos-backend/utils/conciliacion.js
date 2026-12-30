@@ -233,7 +233,7 @@ function puntosPorFecha(dias) {
 // (utils/gastosBancariosExtracto.js). En orden: la primera que coincide gana.
 // La percepción va antes que el IVA ("PERCEPCION IVA"), y el IVA antes que las
 // comisiones ("IVA S/COMISION").
-const BANCARIOS = "IMPUESTOS Y COMISIONES BANCARIAS";
+export const BANCARIOS = "IMPUESTOS Y COMISIONES BANCARIAS";
 export const REGLAS_BANCARIAS = [
   { re: /SIRCREB|INGRESOS BRUTOS|IIBB/, etiqueta: "Ingresos brutos (SIRCREB)", rubro: "IMPUESTOS PROVINCIALES", conceptos: ["retenciones y percepciones"] },
   { re: /PERCEP|RETENC/, etiqueta: "Percepción de IVA", rubro: BANCARIOS, conceptos: ["percepciones de iva", "percepcion"] },

@@ -44,10 +44,11 @@ import { empresa } from "../config/empresa.js";
 import { proponerLote, describirDestino, normalizar, diasEntre, TOLERANCIA_REPARTO, TOLERANCIA_CENTAVOS, MISMO_IMPORTE, conCuitDeEmpleados, personasConocidas, pistasPara, esDebitoDeCheque, numerosDeCheque, detectarGastoBancario } from "../utils/conciliacion.js";
 import { subirComprobante, borrarComprobante, cloudinaryConfigurado } from "../utils/cloudinary.js";
 import { validar } from "../utils/validacion.js";
-import { verificarPeriodo, responderSiPeriodoCerrado } from "../utils/periodos.js";
+import { verificarPeriodo, responderSiPeriodoCerrado, PeriodoCerradoError } from "../utils/periodos.js";
 import { FORMAS_CON_CHEQUES, unirCompartidos, propagarAlGrupo } from "../utils/cheques.js";
 import { registrarPagosDeCheque, anularPagosDeCheque } from "../utils/pagosDeCheques.js";
 import { loteBancario, registrarGastoBancario, corregirGastoBancario, LoteBancarioError } from "../utils/gastosBancariosExtracto.js";
+import { registrarDiferencia, borrarDiferencias, diferenciasDelMes, DiferenciaError, TOPE_DIFERENCIAS_MES } from "../utils/diferenciaExtracto.js";
 import { mensajeParaPantalla } from "../utils/mensajeDeError.js";
 
 const router = express.Router();
@@ -118,8 +119,8 @@ async function personasDeLaEmpresa(empleados, transaction) {
        JOIN movimientos_bancarios_enganches e ON e.movimiento_id = m.id
        LEFT JOIN gastos g ON e.tipo = 'gasto' AND g.id = e.destino_id
        LEFT JOIN gastos_administrativos ga ON e.tipo = 'gasto_admin' AND ga.id = e.destino_id
-      WHERE m.estado = 'conciliado' AND m.deletedAt IS NULL AND e.tipo IN ('gasto', 'gasto_admin')
-        AND (SELECT COUNT(*) FROM movimientos_bancarios_enganches x WHERE x.movimiento_id = m.id) = 1`,
+      WHERE m.estado = 'conciliado' AND m.deletedAt IS NULL AND e.tipo IN ('gasto', 'gasto_admin') AND e.es_diferencia = 0
+        AND (SELECT COUNT(*) FROM movimientos_bancarios_enganches x WHERE x.movimiento_id = m.id AND x.es_diferencia = 0) = 1`,
     { type: QueryTypes.SELECT, transaction }
   );
   return personasConocidas({ empleados, gastosConCuit, conciliados });
@@ -190,7 +191,7 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
 // más de lo que vale, o el mismo cheque quedaría pagado dos veces.
 async function enganchadoPorDestino({ transaction, excluirMovimientoId = null } = {}) {
   const filas = await sequelize.query(
-    `SELECT e.tipo, e.destino_id, SUM(e.importe) total FROM movimientos_bancarios_enganches e
+    `SELECT e.tipo, e.destino_id, SUM(ABS(e.importe)) total FROM movimientos_bancarios_enganches e
      JOIN movimientos_bancarios m ON m.id = e.movimiento_id
      WHERE m.estado = 'conciliado' AND m.deletedAt IS NULL ${excluirMovimientoId ? "AND m.id <> :excluir" : ""}
      GROUP BY e.tipo, e.destino_id`,
@@ -528,7 +529,7 @@ async function armarDetalle(extractoId) {
     destinos: (m.enganches || []).map((e) => {
       const d = destinos.get(`${e.tipo}:${e.destino_id}`);
       return { tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.importe), etiqueta: d?.etiqueta || `${e.tipo} #${e.destino_id} (ya no existe)`, detalle: d?.detalle || null, donde: d?.donde || null, seccion: d?.seccion || null, obra: d?.obra || null,
-        borrado: !d };
+        es_diferencia: !!e.es_diferencia, borrado: !d };
     }),
     // Un impuesto o una comisión del banco (va en el lote por concepto).
     del_banco: Number(m.importe) < 0 && !!detectarGastoBancario(m.descripcion || ""),
@@ -566,10 +567,14 @@ async function armarDetalle(extractoId) {
   await avisarYaCargados(bancarios.a_registrar, filas, enganchado);
   // Los renglones que van en el lote del banco no cuentan como "con propuesta alta":
   // se aceptan con su botón.
+  // Cuánto se lleva registrado en diferencias con el extracto en el mes del resumen.
+  const mesDelResumen = String(planos[0]?.fecha || "").slice(0, 7);
+  const enDiferencias = mesDelResumen ? await diferenciasDelMes(mesDelResumen) : 0;
   return {
     extracto,
     movimientos: filas,
     bancarios,
+    diferencias: { mes: mesDelResumen || null, registrado: enDiferencias, tope: TOPE_DIFERENCIAS_MES },
     hermanos: await hermanosDe(extracto),
     saldo: await controlDelSaldo(extracto, planos),
     resumen: {
@@ -871,7 +876,9 @@ router.get("/:id/buscar", authMiddleware, puedeVerCostos, async (req, res) => {
 //         "ignorar" o "desconciliar".
 //   `enganchado`: lo ya enganchado a cada destino, si el que llama lo trae (una
 //   tanda de cien enganches no lo vuelve a calcular cien veces); se actualiza acá.
-async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, sugerencia, transaction, enganchado: yaCalculado = null }) {
+//   `conDiferencia`: lo que el banco movió de más o de menos se registra aparte
+//   (utils/diferenciaExtracto.js), así que lo del sistema se engancha por lo suyo.
+async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, sugerencia, transaction, enganchado: yaCalculado = null, conDiferencia = false, banco = null }) {
   if (tipo === "ignorar") {
     if (movimiento.estado === "conciliado") return "Ese movimiento está conciliado: soltalo primero";
     await MovimientoBancarioEnganche.destroy({ where: { movimiento_id: movimiento.id }, transaction });
@@ -899,6 +906,7 @@ async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, s
       }
     }
     await MovimientoBancarioEnganche.destroy({ where: { movimiento_id: movimiento.id }, transaction });
+    await borrarDiferencias(enganches, { usuarioId, transaction });
     await movimiento.update(
       { estado: "pendiente", cheque_id: null, gasto_id: null, gasto_admin_id: null,
         conciliado_por_id: null, conciliado_at: null, sugerencia_aplicada: null },
@@ -915,7 +923,7 @@ async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, s
     if (!Array.isArray(partes) || partes.length < 2) return "Faltan los gastos que forman el pago";
     lista = partes.map((p) => ({ tipo: p.tipo, destino_id: Number(p.destino_id), importe: r2(p.importe) }));
     const suma = r2(lista.reduce((s, p) => s + p.importe, 0));
-    if (Math.abs(suma - total) > TOLERANCIA_REPARTO) return `Los gastos suman $${fmt(suma)} y el banco dice $${fmt(total)}`;
+    if (!conDiferencia && Math.abs(suma - total) > TOLERANCIA_REPARTO) return `Los gastos suman $${fmt(suma)} y el banco dice $${fmt(total)}`;
   } else {
     if (!TIPOS_ENGANCHE.includes(tipo)) return `Tipo de destino inválido: ${tipo}`;
     if (!destino_id) return "Falta indicar contra qué se concilia";
@@ -936,6 +944,16 @@ async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, s
     if (unido) d.importe = r2(unido.importe);
   }
   const enganchado = yaCalculado || await enganchadoPorDestino({ transaction, excluirMovimientoId: movimiento.id });
+  // Con la diferencia aparte, lo del sistema va por lo que le queda libre: el
+  // cheque de $ 100.000 entero, aunque el banco haya debitado $ 100.012,40.
+  if (conDiferencia && tipo !== "varios") {
+    const d = destinos.get(`${lista[0].tipo}:${lista[0].destino_id}`);
+    if (d) {
+      const libre = r2(d.importe - (enganchado.get(`${lista[0].tipo}:${lista[0].destino_id}`) || 0));
+      if (!(libre > 0)) return `"${d.etiqueta}" ya está enganchado entero con otro movimiento`;
+      lista[0].importe = libre;
+    }
+  }
   for (const p of lista) {
     if (!LECTORES[p.tipo]) return `Tipo de destino inválido: ${p.tipo}`;
     if (!(p.importe > 0)) return "Cada parte necesita un importe mayor a cero";
@@ -987,8 +1005,22 @@ async function engancharUno({ movimiento, tipo, destino_id, partes, usuarioId, s
     await registrarPagosDeCheque(ch, { fecha: movimiento.fecha, transaction, usuarioId });
   }
 
+  // La diferencia, si la hay: su gasto o su ingreso, enganchado al mismo renglón.
+  let extra = null;
+  const cargado = r2(lista.reduce((s, p) => s + p.importe, 0));
+  const diferencia = r2(total - cargado);
+  if (conDiferencia && diferencia !== 0) {
+    try {
+      const conQue = lista.length === 1 ? destinos.get(`${lista[0].tipo}:${lista[0].destino_id}`)?.etiqueta : `${lista.length} registros`;
+      extra = await registrarDiferencia({ movimiento, diferencia, cargado, conQue, banco, usuarioId, transaction });
+    } catch (err) {
+      if (err instanceof DiferenciaError || err instanceof PeriodoCerradoError) return err.message;
+      throw err;
+    }
+  }
+
   await MovimientoBancarioEnganche.destroy({ where: { movimiento_id: movimiento.id }, transaction });
-  await MovimientoBancarioEnganche.bulkCreate(lista.map((p) => ({ movimiento_id: movimiento.id, ...p })), { transaction });
+  await MovimientoBancarioEnganche.bulkCreate([...lista, ...(extra ? [extra] : [])].map((p) => ({ movimiento_id: movimiento.id, ...p })), { transaction });
   if (yaCalculado) for (const p of lista) yaCalculado.set(`${p.tipo}:${p.destino_id}`, r2((yaCalculado.get(`${p.tipo}:${p.destino_id}`) || 0) + p.importe));
   // Las columnas de siempre, cuando el enganche es uno solo de esos tipos.
   const uno = lista.length === 1 ? lista[0] : null;
@@ -1148,6 +1180,8 @@ router.post("/:id/revisar-con-ia", authMiddleware, hasRole(["admin", "operator"]
 // body: { enganches: [{ movimiento_id, tipo, destino_id, partes, sugerencia }] }
 // tipo: un tipo de destino | "varios" (con partes: [{ tipo, destino_id, importe }])
 //       | "ignorar" | "desconciliar"
+// registrar_diferencia: true → lo que el banco movió de más o de menos que lo
+//       cargado se registra como «Diferencia con el extracto».
 router.post("/:id/conciliar", authMiddleware, hasRole(["admin", "operator"]), async (req, res) => {
   try {
     const enganches = Array.isArray(req.body.enganches) ? req.body.enganches : [];
@@ -1157,6 +1191,7 @@ router.post("/:id/conciliar", authMiddleware, hasRole(["admin", "operator"]), as
       where: { extracto_id: req.params.id, id: { [Op.in]: enganches.map((e) => Number(e.movimiento_id)) } },
     });
     const porId = new Map(movimientos.map((m) => [m.id, m]));
+    const banco = (await ExtractoBancario.findByPk(req.params.id, { attributes: ["id", "banco"] }))?.banco || null;
 
     const errores = [];
     let aplicados = 0;
@@ -1185,6 +1220,8 @@ router.post("/:id/conciliar", authMiddleware, hasRole(["admin", "operator"]), as
           sugerencia: e.sugerencia,
           transaction: t,
           enganchado,
+          conDiferencia: e.registrar_diferencia === true,
+          banco,
         });
         if (error) errores.push(`Movimiento del ${mov.fecha} por $${mov.importe}: ${error}`);
         else aplicados++;

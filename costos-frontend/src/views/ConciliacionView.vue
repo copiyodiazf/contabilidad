@@ -471,6 +471,7 @@
                     <td v-else>
                       <div v-for="(d, i) in m.destinos" :key="i" class="enganchado">
                         <i class="fas fa-link"></i> {{ d.etiqueta }}<span v-if="m.destinos.length > 1" class="sub"> · $ {{ formatMonto(d.importe) }}</span>
+                        <span v-if="d.es_diferencia" class="badge badge-dif">diferencia con el banco</span>
                         <span v-if="d.borrado" class="badge badge-falta">se borró{{ d.borrado_el ? ` el ${formatFecha(d.borrado_el)}` : '' }}</span>
                         <div v-if="d.donde" class="sub donde">{{ d.donde }}</div>
                         <div v-if="d.detalle" class="sub">{{ d.detalle }}</div>
@@ -588,7 +589,7 @@
           <div v-for="(e, i) in buscador.elegidos" :key="e.tipo + e.destino_id" class="bus-elegido">
             <span class="desc">{{ e.etiqueta }}</span>
             <input v-if="buscador.elegidos.length > 1" type="number" step="0.01" min="0.01" v-model.number="e.parte" class="bus-importe" />
-            <span v-else class="der">$ {{ formatMonto(Math.min(e.libre, totalBuscador)) }}</span>
+            <span v-else class="der">$ {{ formatMonto(difManual ? e.libre : Math.min(e.libre, totalBuscador)) }}</span>
             <button class="btn-sm btn-plano-sm" @click="buscador.elegidos.splice(i, 1)"><i class="fas fa-xmark"></i></button>
           </div>
           <div class="bus-pie">
@@ -597,6 +598,30 @@
               <i class="fas fa-link"></i> Enganchar
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── La diferencia con el extracto ─────────────────────────────────
+         Lo que el banco movió de más o de menos que lo cargado: se registra
+         como gasto o ingreso, para que el saldo dé igual al del banco. -->
+    <div v-if="dif" class="modal-backdrop" @click.self="responderDif(null)">
+      <div class="modal-box dif-caja">
+        <div class="card-title" style="margin:0 0 6px;">{{ dif.lista.length === 1 ? 'El banco dice otro importe' : `${dif.lista.length} movimientos con otro importe en el banco` }}</div>
+        <div class="dif-lista">
+          <div v-for="x in dif.lista" :key="x.id" class="dif-fila">
+            <div class="desc">{{ formatFecha(x.fecha) }} · {{ x.etiqueta }}</div>
+            <div>El banco dice <strong>$ {{ formatMonto(x.banco) }}</strong> y está cargado <strong>$ {{ formatMonto(x.cargado) }}</strong>:
+              {{ x.gasto ? 'un gasto' : 'un ingreso' }} de <strong :class="x.gasto ? 'sale' : 'entra'">$ {{ formatMonto(Math.abs(x.dif)) }}</strong>.</div>
+          </div>
+        </div>
+        <p class="sub">Si la registrás, se carga sola como «Diferencia con el extracto», con la fecha del banco. Lo que ya estaba cargado no cambia. Si después soltás el movimiento, se borra.</p>
+        <p v-if="difPasa" class="dif-mal"><i class="fas fa-triangle-exclamation"></i> No se puede registrar: con esto {{ difMes }} llega a $ {{ formatMonto(difLlevado + difTotal) }} en diferencias, y el tope es $ {{ formatMonto(topeDif) }} por mes. Corregí el importe de lo cargado.</p>
+        <p v-else class="sub">En {{ difMes }} ya hay $ {{ formatMonto(difLlevado) }} registrados en diferencias; el tope es $ {{ formatMonto(topeDif) }} por mes.</p>
+        <div class="dif-pie">
+          <button class="btn-sm btn-plano-sm" @click="responderDif(null)">Cancelar</button>
+          <button v-if="dif.sinRegistrar" class="btn-sm btn-ver" @click="responderDif(false)">{{ dif.sinRegistrar }}</button>
+          <button class="btn-action" :disabled="difPasa" @click="responderDif(true)"><i class="fas fa-check"></i> Registrar la diferencia y enganchar</button>
         </div>
       </div>
     </div>
@@ -659,6 +684,8 @@ export default {
       subiendo: false,
       guardando: false,
       buscador: null,
+      // La pregunta por la diferencia con el banco: { lista, sinRegistrar, responder }.
+      dif: null,
       ayuda: false,
       revisandoIA: false,
       TIPOS_BUSQUEDA, SECCIONES,
@@ -749,13 +776,32 @@ export default {
     puedeEngancharManual() {
       const el = this.buscador?.elegidos || [];
       if (!el.length) return false;
+      if (this.difManual && Math.abs(this.difManual) <= this.topeDif && !el.some((e) => Number(e.parte) > e.libre + 0.009)) return true;
       if (el.length === 1) return el[0].libre + 0.009 >= this.totalBuscador;
       if (el.some((e) => !(Number(e.parte) > 0) || Number(e.parte) > e.libre + 0.009)) return false;
       return Math.abs(this.totalBuscador - this.sumaElegidos) <= 1;
     },
+    topeDif() { return Number(this.detalle?.diferencias?.tope) || 0; },
+    difLlevado() { return Number(this.detalle?.diferencias?.registrado) || 0; },
+    difTotal() { return Math.round((this.dif?.lista || []).reduce((s, x) => s + Math.abs(x.dif), 0) * 100) / 100; },
+    difPasa() { return this.difLlevado + this.difTotal > this.topeDif + 0.001; },
+    difMes() {
+      const m = Number(String(this.detalle?.diferencias?.mes || "").slice(5));
+      return ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"][m - 1] || "el mes";
+    },
+    // Lo que dice el banco menos lo elegido: uno solo, por lo que tiene libre; varios, por sus partes.
+    difManual() {
+      const el = this.buscador?.elegidos || [];
+      if (!el.length) return 0;
+      const d = Math.round((this.totalBuscador - (el.length === 1 ? el[0].libre : this.sumaElegidos)) * 100) / 100;
+      return Math.abs(d) < 0.01 ? 0 : d;
+    },
     textoDiferenciaManual() {
       const el = this.buscador?.elegidos || [];
       const t = this.totalBuscador;
+      if (this.difManual && Math.abs(this.difManual) <= this.topeDif && !el.some((e) => Number(e.parte) > e.libre + 0.009)) {
+        return `El banco dice $ ${this.formatMonto(Math.abs(this.difManual))} de ${this.difManual > 0 ? "más" : "menos"}: al enganchar te pregunta qué hacer con la diferencia.`;
+      }
       if (el.length === 1) {
         const l = el[0].libre;
         if (Math.abs(l - t) < 0.01) return "Mismo importe que el banco.";
@@ -856,13 +902,22 @@ export default {
       const falta = Math.round((this.totalBuscador - this.sumaElegidos) * 100) / 100;
       el.push({ ...r, parte: falta > 0.009 ? Math.min(r.libre, falta) : r.libre });
     },
-    confirmarManual() {
+    async confirmarManual() {
       const b = this.buscador;
       const el = b.elegidos;
       const sugerencia = { motivo: `Enganchado a mano por ${this.authStore.user?.nombre || "un usuario"}` };
       const enganche = el.length === 1
         ? { movimiento_id: b.mov.id, tipo: el[0].tipo, destino_id: el[0].destino_id, sugerencia: { ...sugerencia, tipo: el[0].tipo, destino_id: el[0].destino_id, etiqueta: el[0].etiqueta } }
         : { movimiento_id: b.mov.id, tipo: "varios", partes: el.map((e) => ({ tipo: e.tipo, destino_id: e.destino_id, importe: Number(e.parte) })), sugerencia: { ...sugerencia, tipo: "varios", etiqueta: `${el.length} registros` } };
+      const d = this.difManual;
+      if (d) {
+        // Sin registrar solo se puede si son centavos, o si a un registro más grande le queda resto para otro movimiento.
+        const resto = el.length === 1 && d < 0 && Math.abs(d) >= 1 && el[0].tipo !== "cheque";
+        const r = await this.preguntarDif([this.filaDif(b.mov, d, el.length === 1 ? el[0].etiqueta : `${el.length} registros`)],
+          resto ? "Enganchar solo esa parte (el resto, para otro movimiento)" : Math.abs(d) < 1 ? "Enganchar sin registrarla" : "");
+        if (r === null) return;
+        enganche.registrar_diferencia = r;
+      }
       this.buscador = null;
       this.enviar([enganche], "Movimiento conciliado");
     },
@@ -985,8 +1040,31 @@ export default {
     enganche(m, p) {
       return { movimiento_id: m.id, tipo: p.tipo, destino_id: p.destino_id, partes: p.tipo === "varios" ? p.partes : undefined, sugerencia: p };
     },
-    confirmar(m) {
-      this.enviar([this.enganche(m, m.propuesta)], "Movimiento conciliado");
+    // ── La diferencia con el extracto ──
+    filaDif(m, dif, etiqueta) {
+      const banco = Math.round(Math.abs(Number(m.importe)) * 100) / 100;
+      // Un débito más grande, o un crédito más chico: quedó menos plata que la cargada.
+      return { id: m.id, fecha: m.fecha, etiqueta, banco, cargado: Math.round((banco - dif) * 100) / 100, dif, gasto: (Number(m.importe) < 0) === (dif > 0) };
+    },
+    // Muestra la pregunta y espera: true (registrarla), false (enganchar sin registrarla) o null (cancelar).
+    preguntarDif(lista, sinRegistrar) {
+      return new Promise((responder) => { this.dif = { lista, sinRegistrar, responder }; });
+    },
+    responderDif(r) { const d = this.dif; this.dif = null; d?.responder(r); },
+    // Los enganches de una o varias propuestas, con la pregunta si alguna trae diferencia. Null: se canceló.
+    async conDiferencias(pares) {
+      const difDe = (p) => Math.round((Number(p.diferencia) || 0) * 100) / 100;
+      const enganches = pares.map(([m, p]) => this.enganche(m, p));
+      const con = pares.filter(([, p]) => Math.abs(difDe(p)) >= 0.01);
+      if (!con.length) return enganches;
+      const r = await this.preguntarDif(con.map(([m, p]) => this.filaDif(m, difDe(p), p.etiqueta)), con.length === 1 ? "Enganchar sin registrarla" : "Enganchar sin registrarlas");
+      if (r === null) return null;
+      if (r) pares.forEach(([, p], i) => { if (Math.abs(difDe(p)) >= 0.01) enganches[i].registrar_diferencia = true; });
+      return enganches;
+    },
+    async confirmar(m) {
+      const enganches = await this.conDiferencias([[m, m.propuesta]]);
+      if (enganches) this.enviar(enganches, "Movimiento conciliado");
     },
     // Todo lo verificado de una vez: lo que coincide se engancha, los impuestos
     // del banco que ya estaban cargados se enganchan con su gasto, y lo que no se
@@ -1001,10 +1079,12 @@ export default {
       if (ya.length) partes.push(`enganchar ${this.renglones(ya)} renglón(es) de impuestos y comisiones con su gasto ya cargado`);
       if (noVan.length) partes.push(`marcar ${noVan.length} que no se cargan (entre cuentas propias o rechazos)`);
       if (!partes.length || !confirm(`En el ${this.nombreBanco} se va a:\n\n• ${partes.join("\n• ")}\n\n¿Seguimos?`)) return;
+      const propuestas = await this.conDiferencias(conPropuesta.map((m) => [m, m.propuesta]));
+      if (!propuestas) return;
       this.guardando = true;
       const id = this.detalle.extracto.id;
       try {
-        const enganches = [...conPropuesta.map((m) => this.enganche(m, m.propuesta)), ...noVan.map((m) => ({ movimiento_id: m.id, tipo: "ignorar" }))];
+        const enganches = [...propuestas, ...noVan.map((m) => ({ movimiento_id: m.id, tipo: "ignorar" }))];
         if (enganches.length) this.detalle = (await api.post(`/extractos/${id}/conciliar`, { enganches }, ESPERA_LOTE)).data;
         if (ya.length) this.detalle = (await api.post(`/extractos/${id}/registrar-bancarios`, { movimiento_ids: ya.flatMap((x) => x.movimiento_ids) }, ESPERA_LOTE)).data;
         this.hoja = null;
@@ -1091,9 +1171,10 @@ export default {
       if (destino) window.open(this.$router.resolve(destino).href, "_blank");
     },
     // Una de las opciones de un movimiento a verificar.
-    usarOpcion(m, o, i) {
+    async usarOpcion(m, o, i) {
       if (i > 0 && !confirm(`¿Enganchar este movimiento con "${o.etiqueta}"?`)) return;
-      this.enviar([this.enganche(m, o)], "Movimiento conciliado");
+      const enganches = await this.conDiferencias([[m, o]]);
+      if (enganches) this.enviar(enganches, "Movimiento conciliado");
     },
     ignorar(m) {
       if (!confirm("Marcar este movimiento como que no corresponde a nada del sistema.\n\nUsalo, por ejemplo, para un movimiento entre cuentas propias.")) return;
@@ -1104,7 +1185,8 @@ export default {
       const aviso = conCheque
         ? "El cheque va a volver a pendiente y se le va a borrar la fecha de pago. ¿Seguimos?"
         : "¿Soltar este movimiento y dejarlo pendiente?";
-      if (!confirm(aviso)) return;
+      const conDif = (m.destinos || []).some((d) => d.es_diferencia) ? "Se borra también la diferencia con el extracto que se había registrado.\n\n" : "";
+      if (!confirm(conDif + aviso)) return;
       this.enviar([{ movimiento_id: m.id, tipo: "desconciliar" }], "Movimiento suelto");
     },
 
@@ -1350,4 +1432,10 @@ export default {
 .bus-importe { width: 150px; text-align: right; }
 .bus-pie { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
 .bus-mal { color: #b45309; }
+.badge-dif { background: rgba(37,99,235,0.12); color: #1d4ed8; }
+.dif-caja { width: min(620px, 96vw); max-width: 620px; padding: 20px 22px; max-height: 90vh; display: flex; flex-direction: column; }
+.dif-lista { overflow: auto; max-height: 45vh; margin-bottom: 8px; }
+.dif-fila { padding: 8px 0; border-bottom: 1px solid rgba(100,116,139,0.2); }
+.dif-mal { color: #b45309; margin: 6px 0; }
+.dif-pie { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 </style>

@@ -34,8 +34,12 @@ const MovimientoBancarioEnganche = sequelize.define(
     movimiento_id: { type: DataTypes.INTEGER, allowNull: false },
     tipo: { type: DataTypes.STRING(20), allowNull: false },
     destino_id: { type: DataTypes.INTEGER, allowNull: false },
-    // La parte del movimiento que corresponde a este destino, siempre positiva.
+    // La parte del movimiento que corresponde a este destino. Positiva, salvo la
+    // diferencia con el extracto que resta: lo del sistema + la diferencia = el banco.
     importe: { type: DataTypes.DECIMAL(15, 2), allowNull: false },
+    // Lo que se registró por la diferencia con el banco (utils/diferenciaExtracto.js):
+    // suma para el tope del mes y se borra al soltar el renglón.
+    es_diferencia: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   },
   {
     tableName: "movimientos_bancarios_enganches",
