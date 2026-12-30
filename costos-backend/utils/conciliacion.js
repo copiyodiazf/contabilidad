@@ -295,20 +295,26 @@ const dondeEsta = (g, lado) => {
   const categoria = NOMBRE_CATEGORIA[g.rubroFlujo?.categoria || g.rubro_categoria];
   return [[categoria, rubro].filter(Boolean).join(" → ") || "Sin rubro", g.id ? `Gasto ${g.id} (${lado})` : null].filter(Boolean).join(" · ");
 };
+// Un gasto con cheques se engancha por sus cheques, y además por lo que se pagó
+// por el banco aparte: `partes_banco` (utils/pagosPorBanco.js). Tiene que coincidir
+// con FORMAS_CON_CHEQUES.
+const conCheques = (g) => ["echeq", "cheque"].includes(g.forma_pago);
+const porBanco = (g) => r2((g.partes_banco || []).reduce((s, p) => s + Number(p.importe), 0));
+const fechaDeGasto = (g) => (g.partes_banco?.length === 1 ? g.partes_banco[0].fecha : g.fecha);
+const valeGasto = (g) => !conCheques(g) || porBanco(g) > 0;
 const TIPOS = [
   { tipo: "cheque", lista: "cheques", sentido: () => "debito", importe: (c) => c.importe, fecha: (c) => c.fecha_vencimiento,
     nombre: (c) => c.beneficiario, numero: (c) => c.numero,
     etiqueta: (c) => `Cheque N° ${c.numero}${c.banco ? ` — ${c.banco}` : ""}`, detalle: (c) => c.beneficiario || c.concepto || null,
     vale: (c) => !["anulado", "rechazado"].includes(String(c.estado || "").toLowerCase()) && c.origen !== "tercero" },
-  { tipo: "gasto", lista: "gastos", sentido: () => "debito", importe: (g) => g.monto_total, fecha: (g) => g.fecha,
+  { tipo: "gasto", lista: "gastos", sentido: () => "debito", importe: (g) => (conCheques(g) ? porBanco(g) : g.monto_total), fecha: fechaDeGasto,
     nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
     etiqueta: (g) => `Gasto de obra: ${g.descripcion}`, donde: (g) => dondeEsta(g, "obra"), detalle: (g) => [g.proveedor, g.obra?.nombre].filter(Boolean).join(" · ") || null,
-    // Echeq y cheque físico se enganchan por cheque. Tiene que coincidir con FORMAS_CON_CHEQUES.
-    vale: (g) => !["echeq", "cheque"].includes(g.forma_pago) },
-  { tipo: "gasto_admin", lista: "gastosAdmin", sentido: () => "debito", importe: (g) => g.monto, fecha: (g) => g.fecha,
+    vale: valeGasto },
+  { tipo: "gasto_admin", lista: "gastosAdmin", sentido: () => "debito", importe: (g) => (conCheques(g) ? porBanco(g) : g.monto), fecha: fechaDeGasto,
     nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
     etiqueta: (g) => `Gasto de oficina: ${g.descripcion}`, donde: (g) => dondeEsta(g, "oficina"), detalle: (g) => g.proveedor || null,
-    vale: (g) => !["echeq", "cheque"].includes(g.forma_pago) },
+    vale: valeGasto },
   { tipo: "socio", lista: "socios", sentido: (m) => (m.tipo === "aporte" ? "credito" : "debito"), importe: (m) => m.importe, fecha: (m) => m.fecha,
     nombre: (m) => m.socio?.nombre, cuit: (m) => m.socio?.cuit,
     etiqueta: (m) => `${TEXTO_SOCIO[m.tipo] || "Socio:"} ${m.socio?.nombre || "socio"}`, detalle: (m) => m.descripcion || null,
@@ -424,14 +430,20 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
   const fantasmas = [];
   for (const def of TIPOS) {
     if (esPagoDeCheque && def.tipo !== "cheque") continue;
-    for (const c of candidatos[def.lista] || []) {
+    for (let c of candidatos[def.lista] || []) {
       if (esOtroPago && def.tipo === "cheque" && !(numeros.includes(String(c.numero || "").replace(/^0+/, "")))) continue;
       if (def.sentido(c) !== sentido) continue;
       if (def.vale && !def.vale(c)) continue;
       const fantasma = usado(def, c, usados) && usados.dudosas.has(clave(def.tipo, c.id));
       if (usado(def, c, usados) && !fantasma) continue;
-      const disponible = libre(def, c, usados);
+      let disponible = libre(def, c, usados);
       if (disponible <= 0.009) continue;
+      // Un gasto con cheques y varias transferencias: cada una es un débito del banco.
+      const parte = (c.partes_banco || []).length > 1 && c.partes_banco.find((p) => Math.abs(Number(p.importe) - Math.abs(importe)) < MISMO_IMPORTE);
+      if (parte && Number(parte.importe) <= disponible + MISMO_IMPORTE) {
+        c = { ...c, partes_banco: [parte] };
+        disponible = r2(parte.importe);
+      }
       const diferencia = r2(Math.abs(importe) - disponible);
       if (Math.abs(diferencia) >= TOLERANCIA_CENTAVOS) continue;
       const exacto = Math.abs(diferencia) < MISMO_IMPORTE;

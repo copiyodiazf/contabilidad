@@ -46,6 +46,7 @@ import { subirComprobante, borrarComprobante, cloudinaryConfigurado } from "../u
 import { validar } from "../utils/validacion.js";
 import { verificarPeriodo, responderSiPeriodoCerrado, PeriodoCerradoError } from "../utils/periodos.js";
 import { FORMAS_CON_CHEQUES, unirCompartidos, propagarAlGrupo } from "../utils/cheques.js";
+import { conPartesDelBanco, gastosPagadosPorBanco } from "../utils/pagosPorBanco.js";
 import { registrarPagosDeCheque, anularPagosDeCheque } from "../utils/pagosDeCheques.js";
 import { loteBancario, registrarGastoBancario, corregirGastoBancario, LoteBancarioError } from "../utils/gastosBancariosExtracto.js";
 import { registrarDiferencia, borrarDiferencias, diferenciasDelMes, DiferenciaError, TOPE_DIFERENCIAS_MES } from "../utils/diferenciaExtracto.js";
@@ -144,12 +145,19 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
   const numeros = [...new Set(movimientos.flatMap((m) => [String(m.referencia || ""), ...(String(m.descripcion || "").match(/\d{6,}/g) || [])])
     .map((x) => x.replace(/\D/g, "").replace(/^0+/, "")).filter((x) => x.length >= 6 && x.length <= 12))];
 
+  // Un gasto con cheques entra por lo que se pagó por el banco aparte de ellos.
+  const [mixtosObra, mixtosOficina] = await Promise.all(["gasto", "gasto_admin"].map((t) => gastosPagadosPorBanco(t, desde, hasta, { transaction })));
+  const pagablesPorBanco = (mixtos) => ({ [Op.or]: [
+    { fecha: enRango, forma_pago: { [Op.notIn]: FORMAS_CON_CHEQUES } },
+    { id: mixtos, forma_pago: { [Op.in]: FORMAS_CON_CHEQUES } },
+  ] });
+
   const [cheques, gastos, gastosAdmin, socios, inversiones, rescates, cobros, certificados, anticipos, fondos, obligaciones, cancelaciones, rubros, conceptos, empleados, cajas] = await Promise.all([
     // Un cheque que paga varias facturas se debita UNA vez por el total: se propone unido.
     Cheque.findAll({ where: { [Op.or]: [{ fecha_vencimiento: enRango }, ...(numeros.length ? [{ numero: { [Op.in]: numeros } }] : [])] }, transaction }).then(unirCompartidos),
-    // Los que se pagan con cheques (echeq o físico) se enganchan por cheque.
-    Gasto.findAll({ where: { fecha: enRango, forma_pago: { [Op.notIn]: FORMAS_CON_CHEQUES } }, include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }], transaction }),
-    GastoAdministrativo.findAll({ where: { fecha: enRango, forma_pago: { [Op.notIn]: FORMAS_CON_CHEQUES } }, transaction }),
+    // De los que se pagan con cheques (echeq o físico), los cheques se enganchan por cheque.
+    Gasto.findAll({ where: pagablesPorBanco(mixtosObra), include: [{ model: Obra, as: "obra", required: false, attributes: ["id", "nombre"] }], transaction }),
+    GastoAdministrativo.findAll({ where: pagablesPorBanco(mixtosOficina), transaction }),
     // Los de socios que mueven plata; los que van con cheque se enganchan por su cheque.
     // Lo que salió de la caja de un socio no pasó por el banco, ni el material
     // que se llevó de una compra (salió con el pago de ese gasto).
@@ -178,9 +186,10 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
   const nombreConcepto = new Map(conceptos.map((c) => [c.id, c.nombre]));
   const conNombres = (g) => ({ ...g, rubro_nombre: nombreRubro.get(g.rubro_flujo_id) || null, rubro_categoria: categoriaRubro.get(g.rubro_flujo_id) || null, concepto_nombre: nombreConcepto.get(g.concepto_id) || null });
   const personas = await personasDeLaEmpresa(plano(empleados), transaction);
+  const [deObra, deOficina] = await Promise.all([conPartesDelBanco("gasto", plano(gastos), { transaction }), conPartesDelBanco("gasto_admin", plano(gastosAdmin), { transaction })]);
   return {
-    cheques: plano(cheques), gastos: conCuitDeEmpleados(plano(gastos).map(conNombres), personas),
-    gastosAdmin: conCuitDeEmpleados(plano(gastosAdmin).map(conNombres), personas),
+    cheques: plano(cheques), gastos: conCuitDeEmpleados(deObra.map(conNombres), personas),
+    gastosAdmin: conCuitDeEmpleados(deOficina.map(conNombres), personas),
     socios: plano(socios), inversiones: plano(inversiones), rescates: plano(rescates), cobros: plano(cobros), certificados: plano(certificados),
     anticipos: plano(anticipos), fondos: plano(fondos), obligaciones: plano(obligaciones), cancelaciones: plano(cancelaciones),
     cajas: plano(cajas),
@@ -257,8 +266,11 @@ async function leerDestinos(pares, { transaction } = {}) {
   }
   const salida = new Map();
   for (const [tipo, ids] of porTipo) {
-    for (const r of await LECTORES[tipo]([...ids], transaction)) {
-      const c = r.toJSON();
+    const registros = await LECTORES[tipo]([...ids], transaction);
+    let planos = registros.map((r) => r.toJSON());
+    if (tipo === "gasto" || tipo === "gasto_admin") planos = await conPartesDelBanco(tipo, planos, { transaction });
+    for (const [i, c] of planos.entries()) {
+      const r = registros[i];
       salida.set(`${tipo}:${c.id}`, { registro: r, ...describirDestino(tipo, c), seccion: seccionDe(tipo, c), obra: obraDe(tipo, c) });
     }
   }
@@ -853,7 +865,8 @@ router.get("/:id/buscar", authMiddleware, puedeVerCostos, async (req, res) => {
         if (libre <= 0.009) continue;
         const texto = normalizar([d.etiqueta, d.detalle, d.donde, c.proveedor, c.cuit, c.beneficiario, c.numero, c.nro_comprobante, c.socio?.nombre, c.cuenta?.nombre, c.pagador, c.referencia].filter(Boolean).join(" "));
         const porTexto = palabras.length && palabras.every((w) => texto.includes(w));
-        const porImporte = esImporte && (Math.abs(libre - Number(comoNumero)) < 0.01 || String(libre).includes(comoNumero));
+        const porImporte = esImporte && (Math.abs(libre - Number(comoNumero)) < 0.01 || String(libre).includes(comoNumero)
+          || (c.partes_banco || []).some((p) => Math.abs(p.importe - Number(comoNumero)) < 0.01));
         if (palabras.length && !porTexto && !porImporte) continue;
         resultados.push({
           tipo, destino_id: c.id, etiqueta: d.etiqueta, detalle: d.detalle, donde: d.donde, fecha: d.fecha, importe: d.importe, libre,
