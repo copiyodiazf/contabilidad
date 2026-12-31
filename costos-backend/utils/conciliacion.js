@@ -126,20 +126,52 @@ export function nombresParecidos(delBanco, delSistema) {
   return iguales >= 2 && iguales >= Math.min(a.length, b.length);
 }
 
+// Los nombres que hay dentro de un texto escrito a mano. En febrero de Falube el
+// proveedor vino de la planilla con la obra o el concepto pegado ("roldan
+// carlos-icaño", "aranda roxana(aranda hector)", "bucci mario-estacionamiento")
+// y los préstamos a la UTE y a MDF tienen a la persona solo en el concepto. Por
+// la palabra de más, "ROLDAN CARLOS RICARDO" no se reconocía, y quedaron 134
+// renglones para verificar, contra 24 en enero (31/12/2026). Un pedazo de una
+// sola palabra no cuenta: "gonzalez" son varios.
+const CUIT_ESCRITO = /\b\d{2}[- ]?\d{8}[- ]?\d\b/g;
+export function nombresEn(texto) {
+  const t = String(texto || "").trim();
+  if (!t) return [];
+  const pedazos = t.replace(CUIT_ESCRITO, " ").split(/[-–—·()/;:]+/).map((s) => s.replace(/\bcuit\b/gi, " ").replace(/\s+/g, " ").trim())
+    .filter((s) => !/\d/.test(s) && palabras(s).length >= 2);
+  return [...new Set([t, ...pedazos])];
+}
+// El CUIT escrito adentro del texto ("cuit 20-12345678-6-coronel silvio").
+export const cuitsEn = (texto) => [...new Set((String(texto || "").match(CUIT_ESCRITO) || []).map((x) => x.replace(/\D/g, "")).filter((x) => esCuit(x)))];
+// De dónde sale el nombre: el proveedor de un gasto o el concepto de un préstamo.
+const textoConNombre = (x) => x.proveedor || x.concepto || "";
+
 // El CUIT de quien cobra, cuando el gasto no lo guarda. En un DEBIN del BSE el
 // banco trae el CUIT del que cobró y el nombre que aparece es el de la empresa,
 // así que sin el CUIT los doce anticipos de $100.000 del 16/10 de Falube eran
 // doce iguales sin forma de saber cuál era cuál. Se toma la persona cuyo nombre
 // es el del gasto (con la regla de nombres de arriba); si se parecen dos con
 // CUIT distinto, no se adivina. `personas`: [{ nombre, apellido?, cuit }].
+// Si el CUIT está escrito en el propio texto, es ese. Si el texto nombra a dos
+// personas (una cobra por la otra), valen los CUIT de las dos (`cuits_conocidos`).
 export function conCuitDeEmpleados(gastos, personas = []) {
   const conCuit = (personas || []).map((e) => ({ nombre: `${e.apellido || ""} ${e.nombre || ""}`.trim(), cuit: String(e.cuit || "").replace(/\D/g, "") }))
     .filter((e) => e.cuit.length === 11 && e.nombre);
-  if (!conCuit.length) return gastos;
+  const deNombre = new Map();
+  const cuitDe = (n) => {
+    if (!deNombre.has(n)) {
+      const cuits = new Set(conCuit.filter((e) => nombresParecidos(n, e.nombre)).map((e) => e.cuit));
+      deNombre.set(n, cuits.size === 1 ? [...cuits][0] : null);
+    }
+    return deNombre.get(n);
+  };
   return (gastos || []).map((g) => {
-    if (String(g.cuit || "").replace(/\D/g, "").length === 11 || !g.proveedor) return g;
-    const cuits = [...new Set(conCuit.filter((e) => nombresParecidos(g.proveedor, e.nombre)).map((e) => e.cuit))];
-    return cuits.length === 1 ? { ...g, cuit_conocido: cuits[0] } : g;
+    const texto = textoConNombre(g);
+    if (String(g.cuit || "").replace(/\D/g, "").length === 11 || !texto) return g;
+    const escritos = cuitsEn(texto);
+    const cuits = escritos.length ? escritos : [...new Set(nombresEn(texto).map(cuitDe).filter(Boolean))];
+    if (!cuits.length) return g;
+    return { ...g, cuits_conocidos: cuits, ...(cuits.length === 1 ? { cuit_conocido: cuits[0] } : {}) };
   });
 }
 
@@ -149,15 +181,24 @@ export function conCuitDeEmpleados(gastos, personas = []) {
 //   - el legajo de Empleados;
 //   - los gastos que sí se cargaron con CUIT (el de la misma persona cargado sin él lo toma);
 //   - lo ya conciliado: el DEBIN a tal CUIT que se enganchó con el gasto de tal
-//     persona dice que ese CUIT es suyo. Así el sistema aprende mes a mes.
+//     persona dice que ese CUIT es suyo. Así el sistema aprende mes a mes;
+//   - las transferencias, que traen el nombre y el CUIT juntos (31/12/2026): sirven
+//     para los DEBIN a la misma persona, que traen solo el CUIT.
 // `conciliados`: [{ descripcion, proveedor }] (un movimiento enganchado a un solo gasto).
-export function personasConocidas({ empleados = [], gastosConCuit = [], conciliados = [] } = {}) {
+// `transferencias`: las descripciones del banco.
+export function personasConocidas({ empleados = [], gastosConCuit = [], conciliados = [], transferencias = [] } = {}) {
   const lista = [];
   for (const e of empleados) lista.push({ nombre: `${e.apellido || ""} ${e.nombre || ""}`.trim(), cuit: e.cuit });
   for (const g of gastosConCuit) lista.push({ nombre: g.proveedor, cuit: g.cuit });
   for (const c of conciliados) {
     const cuit = contraparteDe(c.descripcion).cuit;
-    if (cuit && c.proveedor) lista.push({ nombre: c.proveedor, cuit });
+    // Si el texto nombra a dos, no se sabe de cuál de los dos es el CUIT.
+    const nombres = nombresEn(c.proveedor).slice(1);
+    if (cuit && c.proveedor) lista.push({ nombre: nombres.length === 1 ? nombres[0] : c.proveedor, cuit });
+  }
+  for (const d of transferencias) {
+    const cp = contraparteDe(d);
+    if (cp.cuit && cp.nombre && !cp.de_descripcion) lista.push({ nombre: cp.nombre, cuit: cp.cuit });
   }
   const vistos = new Set();
   return lista.map((p) => ({ nombre: String(p.nombre || "").trim(), cuit: String(p.cuit || "").replace(/\D/g, "") }))
@@ -317,11 +358,11 @@ const TIPOS = [
     etiqueta: (c) => `Cheque N° ${c.numero}${c.banco ? ` — ${c.banco}` : ""}`, detalle: (c) => c.beneficiario || c.concepto || null,
     vale: (c) => !["anulado", "rechazado"].includes(String(c.estado || "").toLowerCase()) && c.origen !== "tercero" },
   { tipo: "gasto", lista: "gastos", sentido: () => "debito", importe: (g) => (conCheques(g) ? porBanco(g) : g.monto_total), fecha: fechaDeGasto,
-    nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
+    nombre: (g) => g.proveedor, otrosNombres: (g) => nombresEn(g.proveedor), cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
     etiqueta: (g) => `Gasto de obra: ${g.descripcion}`, donde: (g) => dondeEsta(g, "obra"), detalle: (g) => [g.proveedor, g.obra?.nombre].filter(Boolean).join(" · ") || null,
     vale: valeGasto },
   { tipo: "gasto_admin", lista: "gastosAdmin", sentido: () => "debito", importe: (g) => (conCheques(g) ? porBanco(g) : g.monto), fecha: fechaDeGasto,
-    nombre: (g) => g.proveedor, cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
+    nombre: (g) => g.proveedor, otrosNombres: (g) => nombresEn(g.proveedor), cuit: (g) => g.cuit || g.cuit_conocido, factura: (g) => g.nro_comprobante,
     etiqueta: (g) => `Gasto de oficina: ${g.descripcion}`, donde: (g) => dondeEsta(g, "oficina"), detalle: (g) => g.proveedor || null,
     vale: valeGasto },
   { tipo: "socio", lista: "socios", sentido: (m) => (m.tipo === "aporte" ? "credito" : "debito"), importe: (m) => m.importe, fecha: (m) => m.fecha,
@@ -348,7 +389,7 @@ const TIPOS = [
   { tipo: "fondos", lista: "fondos", sentido: (m) => (m.sentido === "entrada" ? "credito" : "debito"), importe: (m) => m.importe, fecha: (m) => m.fecha,
     nombre: (m) => m.contraparte, etiqueta: (m) => `${m.sentido === "entrada" ? "Entrada" : "Salida"}: ${m.descripcion}`, detalle: (m) => m.rubro?.nombre || m.contraparte || null },
   { tipo: "obligacion", lista: "obligaciones", sentido: (o) => (o.sentido === "debemos" ? "credito" : "debito"), importe: (o) => o.importe, fecha: (o) => o.fecha,
-    nombre: (o) => o.cuenta?.nombre, cuit: (o) => o.cuenta?.cuit,
+    nombre: (o) => o.cuenta?.nombre, otrosNombres: (o) => nombresEn(o.concepto), cuit: (o) => o.cuenta?.cuit,
     etiqueta: (o) => `${o.sentido === "debemos" ? "Préstamo de" : "Préstamo a"} ${o.cuenta?.nombre || "otra empresa"}`, detalle: (o) => o.concepto || null },
   { tipo: "cancelacion", lista: "cancelaciones", sentido: (c) => (c.sentido === "cobramos" ? "credito" : "debito"), importe: (c) => c.importe, fecha: (c) => c.fecha,
     nombre: (c) => c.cuenta?.nombre, cuit: (c) => c.cuenta?.cuit,
@@ -474,10 +515,10 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
           motivos.push(`la factura ${def.factura(c)} figura en el extracto`);
         }
       }
-      const cuit = String(def.cuit?.(c) || "").replace(/\D/g, "");
-      if (contraparte.cuit && cuit && cuit === contraparte.cuit) {
+      const cuits = [String(def.cuit?.(c) || "").replace(/\D/g, ""), ...(c.cuits_conocidos || [])];
+      if (contraparte.cuit && cuits.includes(contraparte.cuit)) {
         puntos += PUNTOS.cuit;
-        motivos.push(`el CUIT ${cuit} es el de quien ${esDebito ? "cobró" : "pagó"}`);
+        motivos.push(`el CUIT ${contraparte.cuit} es el de quien ${esDebito ? "cobró" : "pagó"}`);
       }
       // Se compara contra el vencimiento en los cheques: es la fecha en que el banco debita.
       const f = puntosPorFecha(diasEntre(movimiento.fecha, def.fecha(c)));
@@ -581,6 +622,16 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
       : "; ojo: hay otro igual de parecido que se propuso para otro movimiento de este resumen";
     mejor.ambiguo = true;
   }
+  // Hay otro por el mismo importe cargado ese mismo día: el de otra fecha no es
+  // seguro, aunque sea de la misma persona. La transferencia de $ 400.000 a Noblega
+  // del 24/02 salía con su sueldo del 03/03, y era un viaje cargado el 24/02 con el
+  // apellido solo; así quedaron mal tres de febrero de Falube (31/12/2026).
+  if (mejor && mejor.confianza === "alta" && !/figura en el extracto/.test(mejor.motivo) && mejor.tipo !== "varios" && diasEntre(movimiento.fecha, mejor.fecha) > 0
+    && [...propuestas, ...fantasmas].some((p) => p !== mejor && p.tipo !== "varios" && diasEntre(movimiento.fecha, p.fecha) === 0)) {
+    mejor.puntos = UMBRAL_ALTA - 1;
+    mejor.confianza = confianzaDe(mejor.puntos);
+    mejor.motivo += "; ojo: hay otro por el mismo importe cargado ese mismo día";
+  }
   const iguales = mejor ? empatados.length + 1 + empatan : 1;
   for (const p of propuestas) p.coincidencia = coincidenciaDe(p.puntos, mejor && p.puntos === mejor.puntos ? iguales : 1);
 
@@ -618,7 +669,7 @@ function proponerVarios(movimiento, candidatos, usados, contraparte) {
     porConcepto.set(k, [...(porConcepto.get(k) || []), x]);
   }
   for (const items of porConcepto.values()) grupos.push({ por: "concepto", items });
-  if (contraparte.nombre) grupos.push({ por: "nombre", items: pool.filter((x) => x.proveedor && nombresParecidos(contraparte.nombre, x.proveedor) && dias(x) <= 7) });
+  if (contraparte.nombre) grupos.push({ por: "nombre", items: pool.filter((x) => x.proveedor && nombresEn(x.proveedor).some((n) => nombresParecidos(contraparte.nombre, n)) && dias(x) <= 7) });
 
   const hallados = [];
   for (const g of grupos) {

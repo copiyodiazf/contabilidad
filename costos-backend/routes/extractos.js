@@ -124,7 +124,12 @@ async function personasDeLaEmpresa(empleados, transaction) {
         AND (SELECT COUNT(*) FROM movimientos_bancarios_enganches x WHERE x.movimiento_id = m.id AND x.es_diferencia = 0) = 1`,
     { type: QueryTypes.SELECT, transaction }
   );
-  return personasConocidas({ empleados, gastosConCuit, conciliados });
+  // Las transferencias traen el nombre y el CUIT de quien cobra.
+  const transferencias = await sequelize.query(
+    "SELECT descripcion FROM movimientos_bancarios WHERE descripcion LIKE '%Cl.Rec.:%' AND deletedAt IS NULL",
+    { type: QueryTypes.SELECT, transaction }
+  );
+  return personasConocidas({ empleados, gastosConCuit, conciliados, transferencias: transferencias.map((t) => t.descripcion) });
 }
 
 // ── Los destinos posibles ────────────────────────────────────────────────
@@ -191,7 +196,7 @@ async function buscarCandidatos(movimientos, { transaction, margen = MARGEN_DIAS
     cheques: plano(cheques), gastos: conCuitDeEmpleados(deObra.map(conNombres), personas),
     gastosAdmin: conCuitDeEmpleados(deOficina.map(conNombres), personas),
     socios: plano(socios), inversiones: plano(inversiones), rescates: plano(rescates), cobros: plano(cobros), certificados: plano(certificados),
-    anticipos: plano(anticipos), fondos: plano(fondos), obligaciones: plano(obligaciones), cancelaciones: plano(cancelaciones),
+    anticipos: plano(anticipos), fondos: plano(fondos), obligaciones: conCuitDeEmpleados(plano(obligaciones), personas), cancelaciones: plano(cancelaciones),
     cajas: plano(cajas),
   };
 }
