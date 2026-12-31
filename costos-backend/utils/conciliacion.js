@@ -192,6 +192,14 @@ const PUNTOS = {
 
 export const UMBRAL_ALTA = 60;
 export const UMBRAL_MEDIA = 30;
+// Más allá de estos días, el CUIT o el nombre no alcanzan para estar seguros:
+// solo el número del cheque o de la factura. Un sueldo se repite todos los
+// meses por el mismo importe y a la misma persona: en febrero de Falube 12
+// transferencias (la de $ 400.000 a Noblega del 05/02) salían al 100 % contra el
+// sueldo cargado en marzo o en abril, porque el de febrero no tenía la misma
+// cifra (31/12/2026). Queda como "para verificar", por debajo de lo que coincide
+// en importe y fecha del mismo día.
+export const DIAS_SEGUROS = 10;
 // Partir un pago entre obras deja centavos de diferencia (el F.931 de
 // septiembre: $5.986.378,88 en el banco y $5.986.378,84 sumando las cuatro
 // obras). Solo para varios gastos que suman un débito, y se avisa.
@@ -210,6 +218,7 @@ export function confianzaDe(puntos) {
 //   el nombre, a 3 días o menos ................ 85 %  ← desde acá es segura
 //   el nombre (o es el único) y el mismo día ... 85-91 %
 //   y además el CUIT o el número de cheque ..... 100 %
+//   el CUIT o el nombre, a más de 10 días ...... 62 % a lo sumo (DIAS_SEGUROS)
 // Si hay varios igual de parecidos, se reparte entre ellos: dos iguales, la mitad cada uno.
 export function coincidenciaDe(puntos, iguales = 1) {
   const p = Math.max(5, Math.min(100, Math.round(40 + 0.75 * (Number(puntos) || 0))));
@@ -496,6 +505,12 @@ export function proponer(movimiento, candidatos = {}, usados = {}) {
       if (def.tipo === "cheque") {
         const banco = normalizar(c.banco);
         if (banco && banco.length > 3 && texto.includes(banco)) { puntos += PUNTOS.banco; motivos.push(`mismo banco (${c.banco})`); }
+      }
+      // Lejos en la fecha y sin un número que lo identifique, puede ser el del mes que viene.
+      const dias = diasEntre(movimiento.fecha, def.fecha(c));
+      if (dias !== null && dias > DIAS_SEGUROS && puntos >= UMBRAL_MEDIA && !motivos.some((x) => /figura en el extracto$/.test(x))) {
+        puntos = UMBRAL_MEDIA - 1;
+        motivos.push(`ojo: está cargado con fecha ${String(def.fecha(c)).slice(0, 10).split("-").reverse().join("/")}; puede ser el de otro mes`);
       }
       const p = {
         tipo: def.tipo, destino_id: c.id, etiqueta: def.etiqueta(c), detalle: def.detalle?.(c) || null, donde: def.donde?.(c) || null,

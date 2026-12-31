@@ -211,7 +211,8 @@
           <div v-if="ayuda" class="ayuda-pasos">
             Para cada renglón del banco el sistema busca lo cargado por el <strong>mismo importe</strong> (un cheque, un gasto, un retiro, un cobro…)
             y mira qué más coincide. La <strong>coincidencia</strong> lo dice en porcentaje: solo el importe es 40 %; importe y fecha del mismo día,
-            63 %; además el nombre, 85 %; además el CUIT o el número de cheque, 100 %. Si hay dos igual de parecidos, se reparte entre los dos.
+            63 %; además el nombre, 85 %; además el CUIT o el número de cheque, 100 %. Si lo cargado está a más
+            de 10 días del banco y no coincide un número, queda para verificar: puede ser el del mes anterior o el siguiente. Si hay dos igual de parecidos, se reparte entre los dos.
             Nada se aplica solo.
             <ol>
               <li><strong>Verificado</strong> (85 % o más): coincide con el banco. Se confirma todo junto.</li>
